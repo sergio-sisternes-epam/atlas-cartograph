@@ -304,8 +304,9 @@ filters that would leave the required check absent.
 `validate.yml` checks all three package versions, parses every JavaScript file
 with Node, and runs the full suite on Node.js 22 and 24 on Linux and macOS.
 There are no npm dependencies, TypeScript compiler, or separate application build.
-`package.yml` downloads checksum-pinned APM 0.39.4, verifies frozen resolution,
-audits the producer lockfile, and builds the plugin archive. It installs that
+`package.yml` downloads checksum-pinned APM 0.39.4, checks the producer lockfile's
+Atlas identity, and builds the plugin archive. It does not replay or audit the
+producer lockfile. It installs that
 exact archive in a fresh CommonJS consumer, audits its deployed-file integrity,
 compares every deployed runtime file, exercises the native entrypoint contract
 using synthetic SDK transport, and exercises default Atlas discovery,

@@ -133,6 +133,11 @@ try {
   assert.match(keys[0].slice(approvalPrefix.length), /^[a-f0-9]{64}$/, "Approval must contain a SHA-256 digest");
   assert.deepEqual(filesIn(consumer), ["apm.yml", "apm_modules/.local-bundle-pending.json"],
     "Unapproved install must not deploy files");
+  const pending = JSON.parse(readFileSync(join(consumer, "apm_modules/.local-bundle-pending.json"), "utf8"));
+  const pendingBundles = Object.values(pending.bundles);
+  assert.equal(pendingBundles.length, 1, "Only this bundle may be pending approval");
+  assert.equal(pendingBundles[0].approval_key, keys[0], "Pending approval must match the printed identity");
+  assert.deepEqual(pendingBundles[0].exec_types, ["canvas"], "Only canvas execution may be pending");
   writeFileSync(join(consumer, "apm.yml"), [
     ...consumerManifest, "executables:", "  allow:", `    "${keys[0]}":`, "      canvas: true", "",
   ].join("\n"));
