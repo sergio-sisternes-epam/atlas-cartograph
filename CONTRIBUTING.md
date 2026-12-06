@@ -304,7 +304,7 @@ filters that would leave the required check absent.
 `validate.yml` checks all three package versions, parses every JavaScript file
 with Node, and runs the full suite on Node.js 22 and 24 on Linux and macOS.
 There are no npm dependencies, TypeScript compiler, or separate application build.
-`package.yml` downloads checksum-pinned APM 0.30.0, verifies frozen resolution,
+`package.yml` downloads checksum-pinned APM 0.39.4, verifies frozen resolution,
 audits the producer lockfile, and builds the plugin archive. It installs that
 exact archive in a fresh CommonJS consumer, audits its deployed-file integrity,
 compares every deployed runtime file, exercises the native entrypoint contract
@@ -313,7 +313,7 @@ every public HTML/JavaScript/CSS asset, and the authenticated bootstrap API.
 Neither job starts a privileged collector.
 
 For a local reproduction, run `npm run check:version`,
-`npm run check:syntax`, `npm test`, and `npm run pack:release` with APM 0.30.0
+`npm run check:syntax`, `npm test`, and `npm run pack:release` with APM 0.39.4
 on `PATH` (or set `APM_BIN` to its absolute path). The last command requires
 an empty `build/release/`; move or remove only your previous generated output
 before repeating it. Producer, consumer, `HOME`, and `APM_HOME` are temporary

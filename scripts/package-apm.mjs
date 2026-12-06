@@ -10,7 +10,7 @@ import { checkVersion, repository } from "./check-version.mjs";
 import { readBuildInfo } from "../.apm/extensions/cartograph/build-info.mjs";
 
 const apm = process.env.APM_BIN || "apm";
-const apmVersion = "0.30.0";
+const apmVersion = "0.39.4";
 const { version, prerelease } = checkVersion(repository, process.env.TAG || "");
 const source = join(repository, ".apm/extensions/cartograph");
 const buildInfo = readBuildInfo(source);
@@ -39,7 +39,7 @@ function filesIn(root, prefix = "") {
 try {
   for (const directory of [producer, consumer, home, apmHome]) mkdirSync(directory, { recursive: true });
   const installedVersion = execFileSync(apm, ["--version"], { env, encoding: "utf8" });
-  assert.match(installedVersion, /\bversion 0\.30\.0(?:\s|$)/, `Packaging requires APM ${apmVersion}`);
+  assert.match(installedVersion, /\bversion 0\.39\.4(?:\s|$)/, `Packaging requires APM ${apmVersion}`);
   for (const file of ["apm.yml", "apm.lock.yaml"]) cpSync(join(repository, file), join(producer, file));
   cpSync(source, join(producer, ".apm/extensions/cartograph"), { recursive: true });
   const stagedRuntime = join(producer, ".apm/extensions/cartograph");
