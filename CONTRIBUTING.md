@@ -304,16 +304,18 @@ filters that would leave the required check absent.
 `validate.yml` checks all three package versions, parses every JavaScript file
 with Node, and runs the full suite on Node.js 22 and 24 on Linux and macOS.
 There are no npm dependencies, TypeScript compiler, or separate application build.
-`package.yml` downloads checksum-pinned APM 0.30.0, verifies frozen resolution,
-audits the producer lockfile, and builds the plugin archive. It installs that
-exact archive in a fresh CommonJS consumer, audits its deployed-file integrity,
+`package.yml` downloads checksum-pinned APM 0.39.4, checks five producer lockfile
+fields (`repo_url`, `discovered_via`, `marketplace_plugin_name`, `version`, and
+`resolved_commit`), and builds the plugin archive. It does not replay, verify
+frozen resolution, or audit the producer lockfile. It installs that exact
+archive in a fresh CommonJS consumer, runs `apm audit --ci` there,
 compares every deployed runtime file, exercises the native entrypoint contract
 using synthetic SDK transport, and exercises default Atlas discovery,
 every public HTML/JavaScript/CSS asset, and the authenticated bootstrap API.
 Neither job starts a privileged collector.
 
 For a local reproduction, run `npm run check:version`,
-`npm run check:syntax`, `npm test`, and `npm run pack:release` with APM 0.30.0
+`npm run check:syntax`, `npm test`, and `npm run pack:release` with APM 0.39.4
 on `PATH` (or set `APM_BIN` to its absolute path). The last command requires
 an empty `build/release/`; move or remove only your previous generated output
 before repeating it. Producer, consumer, `HOME`, and `APM_HOME` are temporary
@@ -332,10 +334,10 @@ to the disposable test project. Do not broaden user-wide trust or bypass
 integrity checks. When upgrading APM, update the binary checksum and script version
 together and re-exercise the complete install path.
 
-These isolated audits enforce lockfile and deployed-file consistency, not
-organisation policy: the disposable projects have no Git remote for policy
-discovery. Organisations needing additional policy gates must supply their
-approved policy explicitly rather than infer compliance from these audits.
+The consumer audit checks deployed-file integrity, not organisation policy:
+the disposable project has no Git remote for policy discovery. Organisations
+needing additional policy gates must supply their approved policy explicitly
+rather than infer compliance from this audit.
 
 ## Release procedure
 

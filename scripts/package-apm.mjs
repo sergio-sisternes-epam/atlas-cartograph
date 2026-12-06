@@ -10,7 +10,7 @@ import { checkVersion, repository } from "./check-version.mjs";
 import { readBuildInfo } from "../.apm/extensions/cartograph/build-info.mjs";
 
 const apm = process.env.APM_BIN || "apm";
-const apmVersion = "0.30.0";
+const apmVersion = "0.39.4";
 const { version, prerelease } = checkVersion(repository, process.env.TAG || "");
 const source = join(repository, ".apm/extensions/cartograph");
 const buildInfo = readBuildInfo(source);
@@ -39,7 +39,7 @@ function filesIn(root, prefix = "") {
 try {
   for (const directory of [producer, consumer, home, apmHome]) mkdirSync(directory, { recursive: true });
   const installedVersion = execFileSync(apm, ["--version"], { env, encoding: "utf8" });
-  assert.match(installedVersion, /\bversion 0\.30\.0(?:\s|$)/, `Packaging requires APM ${apmVersion}`);
+  assert.match(installedVersion, /\bversion 0\.39\.4(?:\s|$)/, `Packaging requires APM ${apmVersion}`);
   for (const file of ["apm.yml", "apm.lock.yaml"]) cpSync(join(repository, file), join(producer, file));
   cpSync(source, join(producer, ".apm/extensions/cartograph"), { recursive: true });
   const stagedRuntime = join(producer, ".apm/extensions/cartograph");
@@ -131,7 +131,13 @@ try {
   const approvalPrefix = `atlas-cartograph#${version}@sha256:`;
   assert.ok(keys[0].startsWith(approvalPrefix), "Approval must match this package and version");
   assert.match(keys[0].slice(approvalPrefix.length), /^[a-f0-9]{64}$/, "Approval must contain a SHA-256 digest");
-  assert.deepEqual(filesIn(consumer), ["apm.yml"], "Unapproved install must not deploy files");
+  assert.deepEqual(filesIn(consumer), ["apm.yml", "apm_modules/.local-bundle-pending.json"],
+    "Unapproved install must not deploy files");
+  const pending = JSON.parse(readFileSync(join(consumer, "apm_modules/.local-bundle-pending.json"), "utf8"));
+  const pendingBundles = Object.values(pending.bundles);
+  assert.equal(pendingBundles.length, 1, "Only this bundle may be pending approval");
+  assert.equal(pendingBundles[0].approval_key, keys[0], "Pending approval must match the printed identity");
+  assert.deepEqual(pendingBundles[0].exec_types, ["canvas"], "Only canvas execution may be pending");
   writeFileSync(join(consumer, "apm.yml"), [
     ...consumerManifest, "executables:", "  allow:", `    "${keys[0]}":`, "      canvas: true", "",
   ].join("\n"));
