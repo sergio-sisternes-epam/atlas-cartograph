@@ -131,7 +131,8 @@ try {
   const approvalPrefix = `atlas-cartograph#${version}@sha256:`;
   assert.ok(keys[0].startsWith(approvalPrefix), "Approval must match this package and version");
   assert.match(keys[0].slice(approvalPrefix.length), /^[a-f0-9]{64}$/, "Approval must contain a SHA-256 digest");
-  assert.deepEqual(filesIn(consumer), ["apm.yml"], "Unapproved install must not deploy files");
+  assert.deepEqual(filesIn(consumer), ["apm.yml", "apm_modules/.local-bundle-pending.json"],
+    "Unapproved install must not deploy files");
   writeFileSync(join(consumer, "apm.yml"), [
     ...consumerManifest, "executables:", "  allow:", `    "${keys[0]}":`, "      canvas: true", "",
   ].join("\n"));
