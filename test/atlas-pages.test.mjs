@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { answerQuery, searchAtlas } from "../.apm/extensions/cartograph/atlas/chat.mjs";
@@ -254,29 +254,60 @@ test("Atlas raw evidence stays out of scans and page loads, including aliases an
   page(root, "notes/memory.md", "Memory", "Ordinary memory content.");
   page(root, "notes/z.md", "Later page");
   const envelope = "notes/2026-12-01-meeting-eecabea4.raw.md";
+  const payload = "notes/2026-12-01-archive-d4f3f335.raw.blob";
   writeFileSync(join(root, envelope), "---\ntype: raw\ntitle: Admitted raw artifact\n---\nRestricted evidence.\n");
-  writeFileSync(join(root, "notes/2026-12-01-meeting-eecabea4.raw.blob"), "version https://git-lfs.github.com/spec/v1\n");
+  writeFileSync(join(root, payload), "Hydrated restricted payload.\n");
   symlinkSync(join(root, envelope), join(root, "notes/alias.md"), "file");
   linkSync(join(root, envelope), join(root, "notes/copy.md"));
+  linkSync(join(root, payload), join(root, "notes/payload.md"));
   symlinkSync(join(root, "notes/memory.md"), join(root, "notes/evidence.raw.md"), "file");
+  const headers = {
+    quoted: '---\n"type": raw\n---\n', flow: "---\n{type: raw}\n---\n", comment: "---\ntype: RAW # capture\n---\n",
+    escaped: '---\ntype: "r\\u0061w"\n---\n', folded: "---\ntype: >-\n  raw\n---\n", lines: "---\rtype: raw\r---\r",
+    open: "---\ntype: raw\n",
+  };
+  mkdirSync(join(root, "typed"));
+  for (const [name, header] of Object.entries(headers)) writeFileSync(join(root, `typed/${name}.md`), `${header}Hidden.\n`);
+  writeFileSync(join(root, "typed/ordinary.md"), '---\ntitle: "Type: raw notes"\ntype: memory # kept\n---\nShown.\n');
 
   const first = loadGraph(root, { offset: 0, limit: 2, strict: true }, cwd);
   rmSync(join(root, "notes/z.md"));
   symlinkSync(join(root, envelope), join(root, "notes/z.md"), "file");
   const rest = loadGraph(root, { offset: first.nextOffset, limit: 200, strict: true }, cwd);
-  assert.deepEqual([...first.nodes, ...rest.nodes].map((node) => node.path).sort(), ["index.md", "notes/memory.md"]);
+  const visible = ["index.md", "notes/memory.md", "typed/ordinary.md"];
+  assert.deepEqual([...first.nodes, ...rest.nodes].map((node) => node.path).sort(), visible);
   clearListing();
-  assert.deepEqual(loadFullGraph(root, cwd, { strict: true }).nodes.map((node) => node.path).sort(),
-    ["index.md", "notes/memory.md"]);
+  assert.deepEqual(loadFullGraph(root, cwd, { strict: true }).nodes.map((node) => node.path).sort(), visible);
 
   for (const id of [
-    "notes/2026-12-01-meeting-eecabea4.raw", envelope, "notes/2026-12-01-meeting-eecabea4.raw.blob",
-    "notes/2026-12-01-meeting-eecabea4.RAW.MD", "notes/alias", "notes/copy", "notes/z", "notes/evidence.raw",
+    "notes/2026-12-01-meeting-eecabea4.raw", envelope, payload, "notes/2026-12-01-meeting-eecabea4.RAW.MD",
+    "notes/alias", "notes/copy", "notes/payload", "notes/z", "notes/evidence.raw",
+    ...Object.keys(headers).map((name) => `typed/${name}`),
   ]) {
     assert.equal(loadPage(root, id, cwd), null, id);
     assert.equal(loadPageFromRoots([root], `one::${id}`, cwd), null, id);
   }
   assert.equal(loadPage(root, "notes/memory", cwd)?.body, "Ordinary memory content.");
+  assert.equal(loadPage(root, "typed/ordinary", cwd)?.body, "Shown.");
+});
+
+test("hard-linked pages stay visible only while the evidence inventory is complete", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  page(root, "shared.md", "Shared", "Hard-linked ordinary page.");
+  linkSync(join(root, "shared.md"), join(root, "twin.md"));
+  assert.equal(loadPage(root, "shared", cwd)?.body, "Hard-linked ordinary page.");
+  if (process.platform === "win32" || process.getuid?.() === 0) return;
+  const locked = join(root, "locked");
+  mkdirSync(locked);
+  page(root, "single.md", "Single", "Unlinked page.");
+  chmodSync(locked, 0);
+  try {
+    assert.equal(loadPage(root, "shared", cwd), null);
+    assert.equal(loadPage(root, "single", cwd)?.body, "Unlinked page.");
+  } finally {
+    chmodSync(locked, 0o700);
+  }
 });
 
 test("cached graph listings recheck symlink confinement before later batches read files", (t) => {

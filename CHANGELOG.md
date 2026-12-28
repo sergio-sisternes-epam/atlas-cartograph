@@ -7,8 +7,10 @@
 ### Fixed
 
 - Keep Atlas raw evidence out of the graph, previews and local chat. Scans and
-  page loads skip `*.raw.md` envelopes, `*.raw.blob` payloads, symlinks to them
-  and pages declaring `type: raw`, including hard links. Restricted captures
+  page loads skip `*.raw.md` envelopes, `*.raw.blob` payloads, symlinks and
+  hard links to them, and pages whose bounded header Atlas could read as
+  `type: raw`, failing closed on unclassifiable headers. Native chat no longer
+  falls back to direct file reads without the Atlas skill. Restricted captures
   are therefore read only through `atlas evidence`, which verifies receipts and
   store access.
 

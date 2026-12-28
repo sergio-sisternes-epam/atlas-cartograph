@@ -43,8 +43,9 @@ For example, `.atlas/github.com/team/one` and `.atlas/github.com/team/two` can
 open together. Atlas Markdown and schema files are graph data; the extension
 does not execute code from those mounts. Atlas raw evidence is never graph
 data: scans, previews and local chat skip `*.raw.md` envelopes, `*.raw.blob`
-payloads, aliases resolving to them and pages declaring `type: raw`. Read
-captures with `atlas evidence`, which verifies receipts and store access.
+payloads, symlinks and hard links to them, and pages whose header Atlas could
+read as `type: raw`. Headers that cannot be classified safely are skipped too.
+Read captures with `atlas evidence`, which verifies receipts and store access.
 
 Automatic discovery recognizes `SCHEMA.json`, `SCHEMA.md`, or `index.md` and
 stops at each store boundary. Symlink aliases are deduplicated and cycles are
@@ -221,7 +222,8 @@ only a compact `cartograph-chat` activation card: the bundled activation path,
 your question, open Atlas identities/roots, selection, query and request routing.
 No page bodies or repeated answering instructions are included.
 The bundled `atlas/cartograph-chat.md` activation directs the
-agent to read mounted Markdown through session file tools, cite sources, and
+agent to retrieve through the Atlas skill's query path (never direct file reads
+or raw evidence), cite sources, and
 send the answer back to this drawer with the `update_chat` canvas action.
 
 **Waiting for Copilot…** means the request is queued. Once the agent starts,
