@@ -52,16 +52,27 @@ try {
   }, null, 2)}\n`);
   writeFileSync(join(stagedRuntime, "cartograph-build.json"), `${JSON.stringify(stamped, null, 2)}\n`);
   run(["experimental", "enable", "canvas"], producer);
-  // APM 0.30.0 lockfiles record git coordinates for marketplace plugins.
-  // `apm install --frozen` and `apm audit --ci` look for `_marketplace/atlas/atlas`
-  // and fail ref-consistency. Canvas packaging does not fetch private Atlas;
-  // consumers resolve `atlas@atlas` at install. Check lock identity instead.
+  // The committed lock comes from `apm lock` (resolve-only, no deployments).
+  // Canvas packaging does not fetch Atlas; consumers resolve `atlas@atlas` at
+  // install. Check the locked format and marketplace identity offline instead.
   const lock = readFileSync(join(producer, "apm.lock.yaml"), "utf8");
-  assert.match(lock, /^- repo_url: sergio-sisternes-epam\/atlas$/m);
-  assert.match(lock, /^  discovered_via: atlas$/m);
-  assert.match(lock, /^  marketplace_plugin_name: atlas$/m);
-  assert.match(lock, /^  version: 0\.11\.2$/m);
-  assert.match(lock, /^  resolved_commit: 579e8090273ce991ea0717abed0775dc03f28de2$/m);
+  assert.match(lock, /^lockfile_version: '4'$/m);
+  assert.match(lock, /^apm_version: 0\.39\.4$/m);
+  assert.match(lock, /^deployments: \[\]$/m, "Lock must not record development deployments");
+  const lockedDependency = (name) => {
+    const block = lock.split(/^- /m).find((item) => item.startsWith(`repo_url: sergio-sisternes-epam/${name}\n`));
+    assert.ok(block, `Lock must contain ${name}`);
+    return block;
+  };
+  const atlas = lockedDependency("atlas");
+  assert.match(atlas, /^  discovered_via: atlas$/m);
+  assert.match(atlas, /^  marketplace_plugin_name: atlas$/m);
+  assert.match(atlas, /^  source_url: https:\/\/github\.com\/sergio-sisternes-epam\/atlas-marketplace$/m);
+  assert.match(atlas, /^  version: 0\.14\.2$/m);
+  assert.match(atlas, /^  resolved_commit: 768032b7c60cd1dc9329559e5307dc60d2b892d1$/m);
+  const okf = lockedDependency("okf");
+  assert.match(okf, /^  version: 0\.2\.1$/m);
+  assert.match(okf, /^  resolved_commit: 5246f7b193b58a32ac8a15fc76aedf37c42b042c$/m);
   // APM 0.30.0 still emits an uninstallable "minimal" target without this flag.
   run(["pack", "--format", "plugin", "--target", "copilot", "--dry-run"], producer);
   run(["pack", "--format", "plugin", "--target", "copilot", "--archive", "--archive-format", "tar.gz"], producer);
