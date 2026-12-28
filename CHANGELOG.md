@@ -7,12 +7,14 @@
 ### Fixed
 
 - Keep Atlas raw evidence out of the graph, previews and local chat. Scans and
-  page loads skip `*.raw.md` envelopes, `*.raw.blob` payloads, symlinks and
-  hard links to them, and pages whose bounded header Atlas could read as
-  `type: raw`, failing closed on unclassifiable headers. Native chat no longer
-  falls back to direct file reads without the Atlas skill. Restricted captures
-  are therefore read only through `atlas evidence`, which verifies receipts and
-  store access.
+  page loads skip `*.raw.md` envelopes, `*.raw.blob` payloads and symlinks to
+  them. They also skip hidden store paths such as `.atlas/receipts/` and every
+  hard-linked file, and drop pages whose bounded header Atlas could read as
+  `type: raw`. Unterminated, oversized, invalid UTF-8 or otherwise
+  unclassifiable headers fail closed. Native chat answers only from Atlas
+  query results and never reads files directly or quotes `atlas evidence`.
+  Restricted captures are therefore read only through `atlas evidence`, which
+  verifies receipts and store access.
 
 ### Changed
 

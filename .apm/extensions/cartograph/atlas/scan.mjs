@@ -2,7 +2,6 @@ import {
   closeSync,
   existsSync,
   fstatSync,
-  lstatSync,
   openSync,
   readdirSync,
   readSync,
@@ -60,16 +59,22 @@ function confinedPath(root, path) {
 }
 
 // Atlas raw evidence is readable only through `atlas evidence`, which verifies
-// receipts and store-specific access. Like Atlas's own page scans, skip evidence
-// names, hard links to evidence inodes and any header Atlas could read as
-// `type: raw`, failing closed when a header cannot be classified.
+// receipts and store-specific access. Skip evidence names, hidden store paths
+// such as `.atlas/receipts/`, every hard link (its other names cannot be
+// verified) and any header Atlas could read as `type: raw`, failing closed
+// when a header cannot be classified.
 const HEADER_LIMIT = 1_000_000;
-const INVENTORY_LIMIT = 200_000;
 const READ_CHUNK = 64 * 1024;
 const PLAIN_KEY = /^[\p{L}\p{N}_][^"'\\#{}[\]&*!|>%@`,?]*$/u;
+const LINE_SEPARATORS = /[\v\f\x1c-\x1e\x85\u2028\u2029]/;
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function isRawEvidencePath(...paths) {
   return paths.some((path) => /\.raw\.(?:md|blob)$/i.test(String(path ?? "")));
+}
+
+function isHiddenStorePath(root, path) {
+  return relative(root, path).split(/[\\/]/).some((part) => part.startsWith("."));
 }
 
 function isRawEvidencePage(meta) {
@@ -148,67 +153,32 @@ function rawHeaderEntry(lines) {
 }
 
 // true: evidence or unclassifiable; false: ordinary page; undefined: read more.
+// Delimiters, size and encoding are checked on the original bytes, as Atlas does.
 function rawHeader(bytes, complete) {
-  const text = bytes.toString("utf8").replace(/^\ufeff/, "").replace(/\r\n?/g, "\n");
-  if (!text.startsWith("---")) return complete || text.length >= 3 ? false : undefined;
-  const start = text.indexOf("\n");
-  if (start < 0) return complete ? false : bytes.length > HEADER_LIMIT || undefined;
-  const block = text.slice(start + 1);
-  const close = block.search(complete ? /^---$/m : /^---\n/m);
-  if (close < 0 && !complete) return Buffer.byteLength(block) > HEADER_LIMIT || undefined;
-  const header = close < 0 ? block : block.slice(0, close);
-  return Buffer.byteLength(header) > HEADER_LIMIT || headerEntries(header.replace(/\n$/, "")).some(rawHeaderEntry);
-}
-
-// Device/inode keys of evidence files, or null when the inventory is incomplete.
-function evidenceInventory(root) {
-  const ids = new Set();
-  let seen = 0;
+  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  if (bytes.length < bom + 4) return complete ? false : undefined;
+  const ending = bytes[bom + 3];
+  if (bytes.toString("latin1", bom, bom + 3) !== "---" || (ending !== 0x0a && ending !== 0x0d)) return false;
+  const start = bom + (ending === 0x0d && bytes[bom + 4] === 0x0a ? 5 : 4);
+  const lines = bytes.toString("latin1", start);
+  const close = lines.search(complete ? /(?<=^|[\r\n])---(?=[\r\n]|$)/ : /(?<=^|[\r\n])---(?=[\r\n])/);
+  if (close < 0) return complete || lines.length > HEADER_LIMIT || undefined;
+  if (close > HEADER_LIMIT) return true;
+  let header;
   try {
-    const top = realpathSync(root);
-    const pending = [[top, false]];
-    const receipts = join(top, ".atlas", "receipts");
-    try {
-      if (!lstatSync(join(top, ".atlas")).isSymbolicLink() && lstatSync(receipts).isDirectory()) {
-        pending.push([receipts, true]);
-      }
-    } catch (error) {
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return null;
-    }
-    while (pending.length) {
-      const [dir, receiptsOnly] = pending.pop();
-      for (const item of readdirSync(dir, { withFileTypes: true })) {
-        if (++seen > INVENTORY_LIMIT) return null;
-        const path = join(dir, item.name);
-        if (item.isDirectory()) {
-          if (receiptsOnly || (item.name !== ".git" && item.name !== ".atlas")) pending.push([path, receiptsOnly]);
-        } else if (receiptsOnly ? item.name.endsWith(".receipt.json") : isRawEvidencePath(item.name)) {
-          const st = lstatSync(path, { bigint: true });
-          if (st.isFile()) ids.add(`${st.dev}:${st.ino}`);
-        }
-      }
-    }
+    header = utf8.decode(bytes.subarray(start, start + close));
   } catch {
-    return null;
+    return true;
   }
-  return ids;
+  if (LINE_SEPARATORS.test(header)) return true;
+  return headerEntries(header.replace(/\r\n?/g, "\n").replace(/\n$/, "")).some(rawHeaderEntry);
 }
 
-// Hard links are rare, so the store inventory is built only when one is seen.
-function evidenceAliases(root) {
-  let ids;
-  return (st) => {
-    if (st.nlink < 2n) return false;
-    if (ids === undefined) ids = evidenceInventory(root);
-    return ids === null || ids.has(`${st.dev}:${st.ino}`);
-  };
-}
-
-function readAtlasPage(path, isEvidenceAlias) {
+function readAtlasPage(path) {
   const fd = openSync(path, "r");
   try {
-    const st = fstatSync(fd, { bigint: true });
-    if (!st.isFile() || isEvidenceAlias(st)) return null;
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink > 1) return null;
     const chunks = [];
     let size = 0;
     let evidence;
@@ -227,7 +197,7 @@ function readAtlasPage(path, isEvidenceAlias) {
   }
 }
 
-function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancestors = new Set(), isEvidenceAlias) {
+function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancestors = new Set()) {
   if (depth > 12) return acc;
   let entries = [];
   let canonical;
@@ -248,16 +218,16 @@ function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancesto
     let target;
     try {
       target = confinedPath(canonicalRoot, join(canonical, name));
-      if (!target) continue;
-      st = statSync(target, { bigint: true });
+      if (!target || isHiddenStorePath(canonicalRoot, target)) continue;
+      st = statSync(target);
     } catch (error) {
       if (strict && !["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw error;
       continue;
     }
     if (st.isDirectory()) {
       if (SKIP_DIRS.has(name) || name === "schema.d") continue;
-      walkMd(full, acc, depth + 1, strict, canonicalRoot, visited, isEvidenceAlias);
-    } else if (st.isFile() && name.endsWith(".md") && !isRawEvidencePath(name, target) && !isEvidenceAlias(st)) {
+      walkMd(full, acc, depth + 1, strict, canonicalRoot, visited);
+    } else if (st.isFile() && st.nlink < 2 && name.endsWith(".md") && !isRawEvidencePath(name, target)) {
       acc.push(full);
     }
   }
@@ -267,12 +237,11 @@ function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancesto
 function ensureListed(storeRoot, strict = false) {
   let L = listings.get(storeRoot);
   if (!L || !L.done) {
-    const isEvidenceAlias = evidenceAliases(storeRoot);
-    const files = walkMd(storeRoot, [], 0, strict, undefined, undefined, isEvidenceAlias).sort();
-    L = { files, done: true, isEvidenceAlias };
+    const files = walkMd(storeRoot, [], 0, strict).sort();
+    L = { files, done: true };
     listings.set(storeRoot, L);
   }
-  return { files: L.files, complete: L.done, isEvidenceAlias: L.isEvidenceAlias };
+  return { files: L.files, complete: L.done };
 }
 
 export function clearListing(root) {
@@ -363,7 +332,7 @@ export function inspectRoot(rawRoot, cwd, { strict = false, fallbackStore, label
   };
 }
 
-function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = false, catalog, isEvidenceAlias) {
+function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = false, catalog) {
   const nodes = [];
   const types = schemaTypes(catalog);
   const canonicalRoot = realpathSync(storeRoot);
@@ -372,10 +341,10 @@ function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = fals
     let text = "";
     try {
       const full = isAbsolute(file) ? file : join(storeRoot, file);
-      if (!isPathWithin(storeRoot, full)) continue;
+      if (!isPathWithin(storeRoot, full) || isHiddenStorePath(storeRoot, full)) continue;
       const target = confinedPath(canonicalRoot, full);
-      if (!target || isRawEvidencePath(full, target)) continue;
-      text = readAtlasPage(target, isEvidenceAlias);
+      if (!target || isHiddenStorePath(canonicalRoot, target) || isRawEvidencePath(full, target)) continue;
+      text = readAtlasPage(target);
       if (text === null) continue;
     } catch (error) {
       if (strict && !["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw error;
@@ -448,11 +417,9 @@ export function loadGraph(rawRoot, opts, cwd) {
   }
   const offset = Math.max(0, opts?.offset ?? 0);
   const limit = Math.max(1, Math.min(200, opts?.limit ?? STREAM_BATCH));
-  const { files, complete: listedAll, isEvidenceAlias } = ensureListed(store.root, opts?.strict);
+  const { files, complete: listedAll } = ensureListed(store.root, opts?.strict);
   const slice = files.slice(offset, offset + limit);
-  const nodes = parseFiles(
-    store.root, slice, store.format, store.atlasId, store.label, opts?.strict, store.schemaCatalog, isEvidenceAlias,
-  );
+  const nodes = parseFiles(store.root, slice, store.format, store.atlasId, store.label, opts?.strict, store.schemaCatalog);
   const edges = linkGraph(nodes);
   const next = offset + slice.length;
   const hasMore = next < files.length || !listedAll;
@@ -483,10 +450,11 @@ function pageFromStore(store, id) {
   let file;
   let target;
   for (const candidate of candidates) {
-    if (!isPathWithin(store.root, candidate) || isRawEvidencePath(candidate)) return null;
+    if (!isPathWithin(store.root, candidate) || isHiddenStorePath(store.root, candidate) ||
+      isRawEvidencePath(candidate)) return null;
     try {
       target = confinedPath(canonicalRoot, candidate);
-      if (!target || isRawEvidencePath(target)) return null;
+      if (!target || isHiddenStorePath(canonicalRoot, target) || isRawEvidencePath(target)) return null;
       if (statSync(target).isFile()) {
         file = candidate;
         break;
@@ -498,7 +466,7 @@ function pageFromStore(store, id) {
   }
   if (!file) return null;
   const rel = relative(store.root, file).replace(/\\/g, "/");
-  const text = readAtlasPage(target, evidenceAliases(store.root));
+  const text = readAtlasPage(target);
   if (text === null) return null;
   const { meta, body } = parseFrontmatter(text);
   if (isRawEvidencePage(meta)) return null;

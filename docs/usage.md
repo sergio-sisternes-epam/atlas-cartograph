@@ -42,10 +42,13 @@ relative to the consumer workspace, not the extension installation directory.
 For example, `.atlas/github.com/team/one` and `.atlas/github.com/team/two` can
 open together. Atlas Markdown and schema files are graph data; the extension
 does not execute code from those mounts. Atlas raw evidence is never graph
-data: scans, previews and local chat skip `*.raw.md` envelopes, `*.raw.blob`
-payloads, symlinks and hard links to them, and pages whose header Atlas could
-read as `type: raw`. Headers that cannot be classified safely are skipped too.
-Read captures with `atlas evidence`, which verifies receipts and store access.
+data. Scans, previews and local chat skip `*.raw.md` envelopes, `*.raw.blob`
+payloads and symlinks to them. They also skip hidden store paths such as
+`.atlas/receipts/` and `.git/`, even through symlinks, and every hard-linked
+file, because its other names cannot be verified. Pages whose header Atlas
+could read as `type: raw` are skipped too, as are pages whose header is
+unterminated, oversized, invalid UTF-8 or otherwise unclassifiable. Read
+captures with `atlas evidence`, which verifies receipts and store access.
 
 Automatic discovery recognizes `SCHEMA.json`, `SCHEMA.md`, or `index.md` and
 stops at each store boundary. Symlink aliases are deduplicated and cycles are
@@ -222,8 +225,8 @@ only a compact `cartograph-chat` activation card: the bundled activation path,
 your question, open Atlas identities/roots, selection, query and request routing.
 No page bodies or repeated answering instructions are included.
 The bundled `atlas/cartograph-chat.md` activation directs the
-agent to retrieve through the Atlas skill's query path (never direct file reads
-or raw evidence), cite sources, and
+agent to answer only from content returned by the Atlas skill's query path (no
+direct file reads, raw evidence or `atlas evidence` quotes), cite sources, and
 send the answer back to this drawer with the `update_chat` canvas action.
 
 **Waiting for Copilot…** means the request is queued. Once the agent starts,
