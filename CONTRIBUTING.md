@@ -78,12 +78,14 @@ unsubstituted or missing stamps show an unavailable SHA. Cover both paths with
 The repository discovery shim is not distribution source; do not run a
 first-party APM deployment over that locally authored shim.
 
-After dependency changes, run `apm lock --target copilot`. APM 0.30.0 lockfiles
-record git coordinates for marketplace plugins, so `apm install --frozen` and
-`apm audit --ci` look for `_marketplace/atlas/atlas` and fail ref-consistency.
-Replay with a normal install and `apm audit --no-policy --no-fail-fast` when
-checking the Atlas graph; canvas packaging checks lock identity instead of
-fetching private Atlas. Use `npm run pack:apm -- --dry-run` to inspect the
+After dependency changes, register the live catalog as `atlas` and run
+`apm lock --update --target copilot` with APM 0.39.4. It resolves the
+marketplace pins and writes a version 4 lockfile without deploying files, so
+the committed lock keeps `deployments: []`. Do not commit a lock produced by
+`apm install` or `apm update` in this checkout: those record local deployments
+over the discovery shim. Canvas packaging checks the locked format, Atlas
+marketplace identity and pinned commits offline instead of fetching Atlas.
+Use `npm run pack:apm -- --dry-run` to inspect the
 bundle or `npm run pack:apm` to
 create it under ignored `build/`. APM's plugin format preserves canvas assets;
 the legacy `--format apm` path is not suitable for this canvas-only package

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- Lock the `atlas` dependency to Atlas 0.14.2
+  (`768032b7c60cd1dc9329559e5307dc60d2b892d1`) from the live Atlas marketplace
+  catalog; OKF stays at 0.2.1. Regenerate `apm.lock.yaml` with APM 0.39.4
+  (lockfile format 4, resolve-only), and have release packaging assert the new
+  format and pinned commits.
+
 ## 0.4.3 - 2026-09-17
 
 ### Added
