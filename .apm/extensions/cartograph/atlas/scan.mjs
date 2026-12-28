@@ -49,6 +49,17 @@ function confinedPath(root, path) {
   return isPathWithin(root, canonical) ? canonical : null;
 }
 
+// Atlas raw evidence is readable only through `atlas evidence`, which verifies
+// receipts and store-specific access. Envelopes always declare `type: raw`, so
+// the header check also covers hard links and renamed copies.
+function isRawEvidencePath(...paths) {
+  return paths.some((path) => /\.raw\.(?:md|blob)$/i.test(String(path ?? "")));
+}
+
+function isRawEvidencePage(meta) {
+  return typeof meta.type === "string" && meta.type.trim().toLowerCase() === "raw";
+}
+
 function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancestors = new Set()) {
   if (depth > 12) return acc;
   let entries = [];
@@ -67,8 +78,9 @@ function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancesto
     if (name.startsWith(".")) continue;
     const full = join(dir, name);
     let st;
+    let target;
     try {
-      const target = confinedPath(canonicalRoot, join(canonical, name));
+      target = confinedPath(canonicalRoot, join(canonical, name));
       if (!target) continue;
       st = statSync(target);
     } catch (error) {
@@ -78,7 +90,7 @@ function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancesto
     if (st.isDirectory()) {
       if (SKIP_DIRS.has(name) || name === "schema.d") continue;
       walkMd(full, acc, depth + 1, strict, canonicalRoot, visited);
-    } else if (st.isFile() && name.endsWith(".md")) {
+    } else if (st.isFile() && name.endsWith(".md") && !isRawEvidencePath(name, target)) {
       acc.push(full);
     }
   }
@@ -198,13 +210,14 @@ function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = fals
       const full = isAbsolute(file) ? file : join(storeRoot, file);
       if (!isPathWithin(storeRoot, full)) continue;
       const target = confinedPath(canonicalRoot, full);
-      if (!target) continue;
+      if (!target || isRawEvidencePath(full, target)) continue;
       text = readText(target);
     } catch (error) {
       if (strict && !["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw error;
       continue;
     }
     const { meta, body } = parseFrontmatter(text);
+    if (isRawEvidencePage(meta)) continue;
     const type = typeof meta.type === "string" && meta.type ? meta.type : "";
     const workId = typeof meta.work_id === "string" ? meta.work_id : "";
     const kind = kindFor(rel, type, format);
@@ -303,10 +316,10 @@ function pageFromStore(store, id) {
   let file;
   let target;
   for (const candidate of candidates) {
-    if (!isPathWithin(store.root, candidate)) return null;
+    if (!isPathWithin(store.root, candidate) || isRawEvidencePath(candidate)) return null;
     try {
       target = confinedPath(canonicalRoot, candidate);
-      if (!target) return null;
+      if (!target || isRawEvidencePath(target)) return null;
       if (statSync(target).isFile()) {
         file = candidate;
         break;
@@ -319,6 +332,7 @@ function pageFromStore(store, id) {
   if (!file) return null;
   const rel = relative(store.root, file).replace(/\\/g, "/");
   const { meta, body } = parseFrontmatter(readText(target));
+  if (isRawEvidencePage(meta)) return null;
   const type = typeof meta.type === "string" && meta.type ? meta.type : "";
   const kind = kindFor(rel, type, store.format);
   return {

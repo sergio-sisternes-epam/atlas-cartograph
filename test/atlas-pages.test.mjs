@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { answerQuery, searchAtlas } from "../.apm/extensions/cartograph/atlas/chat.mjs";
@@ -245,6 +245,38 @@ test("page reads and scans reject outside symlinks but allow internal aliases an
     ]);
     assert.ok(graph.nodes.every((node) => node.storeRoot === mountedRoot));
   }
+});
+
+test("Atlas raw evidence stays out of scans and page loads, including aliases and stale listings", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  page(root, "index.md", "Index");
+  page(root, "notes/memory.md", "Memory", "Ordinary memory content.");
+  page(root, "notes/z.md", "Later page");
+  const envelope = "notes/2026-12-01-meeting-eecabea4.raw.md";
+  writeFileSync(join(root, envelope), "---\ntype: raw\ntitle: Admitted raw artifact\n---\nRestricted evidence.\n");
+  writeFileSync(join(root, "notes/2026-12-01-meeting-eecabea4.raw.blob"), "version https://git-lfs.github.com/spec/v1\n");
+  symlinkSync(join(root, envelope), join(root, "notes/alias.md"), "file");
+  linkSync(join(root, envelope), join(root, "notes/copy.md"));
+  symlinkSync(join(root, "notes/memory.md"), join(root, "notes/evidence.raw.md"), "file");
+
+  const first = loadGraph(root, { offset: 0, limit: 2, strict: true }, cwd);
+  rmSync(join(root, "notes/z.md"));
+  symlinkSync(join(root, envelope), join(root, "notes/z.md"), "file");
+  const rest = loadGraph(root, { offset: first.nextOffset, limit: 200, strict: true }, cwd);
+  assert.deepEqual([...first.nodes, ...rest.nodes].map((node) => node.path).sort(), ["index.md", "notes/memory.md"]);
+  clearListing();
+  assert.deepEqual(loadFullGraph(root, cwd, { strict: true }).nodes.map((node) => node.path).sort(),
+    ["index.md", "notes/memory.md"]);
+
+  for (const id of [
+    "notes/2026-12-01-meeting-eecabea4.raw", envelope, "notes/2026-12-01-meeting-eecabea4.raw.blob",
+    "notes/2026-12-01-meeting-eecabea4.RAW.MD", "notes/alias", "notes/copy", "notes/z", "notes/evidence.raw",
+  ]) {
+    assert.equal(loadPage(root, id, cwd), null, id);
+    assert.equal(loadPageFromRoots([root], `one::${id}`, cwd), null, id);
+  }
+  assert.equal(loadPage(root, "notes/memory", cwd)?.body, "Ordinary memory content.");
 });
 
 test("cached graph listings recheck symlink confinement before later batches read files", (t) => {

@@ -4,6 +4,14 @@
 
 ## 0.4.4 - 2026-12-29
 
+### Fixed
+
+- Keep Atlas raw evidence out of the graph, previews and local chat. Scans and
+  page loads skip `*.raw.md` envelopes, `*.raw.blob` payloads, symlinks to them
+  and pages declaring `type: raw`, including hard links. Restricted captures
+  are therefore read only through `atlas evidence`, which verifies receipts and
+  store access.
+
 ### Changed
 
 - Lock the `atlas` dependency to Atlas 0.15.0

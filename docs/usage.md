@@ -41,7 +41,10 @@ as the standalone server. An explicit canvas `root` overrides it. The search is
 relative to the consumer workspace, not the extension installation directory.
 For example, `.atlas/github.com/team/one` and `.atlas/github.com/team/two` can
 open together. Atlas Markdown and schema files are graph data; the extension
-does not execute code from those mounts.
+does not execute code from those mounts. Atlas raw evidence is never graph
+data: scans, previews and local chat skip `*.raw.md` envelopes, `*.raw.blob`
+payloads, aliases resolving to them and pages declaring `type: raw`. Read
+captures with `atlas evidence`, which verifies receipts and store access.
 
 Automatic discovery recognizes `SCHEMA.json`, `SCHEMA.md`, or `index.md` and
 stops at each store boundary. Symlink aliases are deduplicated and cycles are
