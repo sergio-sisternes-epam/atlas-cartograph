@@ -704,6 +704,48 @@ test("chat reads reject a mount retargeted since the scan", (t) => {
   assert.deepEqual(searchAtlas(state, "beacon", { readableOnly: true }), []);
 });
 
+test("a mount retargeted mid-scan discards the partial graph and rescans one target", (t) => {
+  const cwd = workspace(t);
+  const first = store(cwd, "first");
+  const second = store(cwd, "second");
+  for (let i = 0; i < 30; i++) {
+    page(first, `work/p${i}.md`, `First ${i}`, "First store body.");
+    page(second, `work/p${i}.md`, `Second ${i}`, "Second store body.");
+  }
+  const mount = join(cwd, "mount");
+  symlinkSync(first, mount, "dir");
+  const original = fs.openSync;
+  let firstPages = 0;
+  t.after(() => {
+    fs.openSync = original;
+    syncBuiltinESMExports();
+  });
+  fs.openSync = (path, ...rest) => {
+    if (String(path).startsWith(join(first, "work")) && ++firstPages === 10) {
+      rmSync(mount);
+      symlinkSync(second, mount, "dir");
+    }
+    return original(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  const graph = loadFullGraph(mount, cwd);
+  assert.equal(graph.store.canonicalRoot, realpathSync(second));
+  assert.equal(graph.nodes.length, 30);
+  assert.ok(graph.nodes.every((node) => node.title.startsWith("Second ")));
+  const state = { root: mount, cwd, graph };
+  assert.equal(readChatPage(state, graph.nodes[0].id).body, "Second store body.");
+  fs.openSync = (path, ...rest) => {
+    if (/\/(?:first|second)\/work\//.test(String(path))) {
+      const target = realpathSync(mount) === realpathSync(first) ? second : first;
+      rmSync(mount);
+      symlinkSync(target, mount, "dir");
+    }
+    return original(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  assert.throws(() => loadFullGraph(mount, cwd, { strict: true }), { code: "EMOUNTCHANGED" });
+});
+
 test("native search caps stale read attempts and inspects each mount once", (t) => {
   const cwd = workspace(t);
   const root = store(cwd, "one");

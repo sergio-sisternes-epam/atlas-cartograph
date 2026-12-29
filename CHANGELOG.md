@@ -14,7 +14,8 @@
   byte-order-mark or otherwise unclassifiable headers fail closed. Page and
   schema files are opened without blocking, so named pipes are rejected, each
   opened file is rechecked against its mounted store, and files that keep
-  changing while read are rejected. Native chat reads mounted pages
+  changing while read are rejected. Scans bind every batch to one resolved
+  mount target and rescan if a symlinked mount is retargeted mid-scan. Native chat reads mounted pages
   only through new session-bound `search_atlas` and `read_page` canvas
   actions that apply the same guard to each node's exact file in the mount
   that was scanned and read at most 64 KiB of body, never through Atlas

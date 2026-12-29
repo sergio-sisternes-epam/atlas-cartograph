@@ -253,8 +253,23 @@ function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = fals
   return nodes;
 }
 
+function resolvedMount(root) {
+  try {
+    return realpathSync(root);
+  } catch {
+    return null;
+  }
+}
+
+function mountChanged() {
+  return Object.assign(new Error("Atlas mount changed target during the scan."), { code: "EMOUNTCHANGED" });
+}
+
 export function loadGraph(rawRoot, opts, cwd) {
   if ((opts?.offset ?? 0) === 0) clearListing(sanitizeRoot(rawRoot, cwd));
+  // Schema, listing and every batch are bound to one resolved mount target,
+  // checked before inspection and after parsing; a change throws EMOUNTCHANGED.
+  const mountTarget = resolvedMount(sanitizeRoot(rawRoot, cwd));
   const store = inspectRoot(rawRoot, cwd, { strict: opts?.strict, fallbackStore: opts?.fallbackStore });
   if (!store.available) {
     return {
@@ -269,12 +284,14 @@ export function loadGraph(rawRoot, opts, cwd) {
   }
   const offset = Math.max(0, opts?.offset ?? 0);
   const limit = Math.max(1, Math.min(200, opts?.limit ?? STREAM_BATCH));
+  // Recorded so later page reads can reject a mount retargeted since the scan.
+  const canonicalRoot = opts?.canonicalRoot ?? mountTarget;
+  if (!mountTarget || mountTarget !== canonicalRoot) throw mountChanged();
   const { files, complete: listedAll } = ensureListed(store.root, opts?.strict);
   const slice = files.slice(offset, offset + limit);
-  // Recorded so later page reads can reject a mount retargeted since the scan.
-  const canonicalRoot = realpathSync(store.root);
   const nodes = parseFiles(store.root, slice, store.format, store.atlasId, store.label, opts?.strict,
     store.schemaCatalog, canonicalRoot);
+  if (resolvedMount(store.root) !== canonicalRoot) throw mountChanged();
   const edges = linkGraph(nodes);
   const next = offset + slice.length;
   const hasMore = next < files.length || !listedAll;
@@ -436,11 +453,27 @@ export function loadCombinedGraphs(roots, cwd, options = {}) {
   return { ...combineAtlases(graphs), stores: graphs.map((graph) => graph.store) };
 }
 
-export function loadFullGraph(rawRoot, cwd, { strict = false, fallbackStore } = {}) {
+const SCAN_ATTEMPTS = 3;
+
+// A mount retargeted mid-scan discards the partial graph and rescans; one that
+// keeps changing throws, so strict live scans keep the last valid graph.
+export function loadFullGraph(rawRoot, cwd, options = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return scanFullGraph(rawRoot, cwd, options);
+    } catch (error) {
+      if (error.code !== "EMOUNTCHANGED" || attempt === SCAN_ATTEMPTS) throw error;
+    }
+  }
+}
+
+function scanFullGraph(rawRoot, cwd, { strict = false, fallbackStore } = {}) {
   let offset = 0;
   let acc = null;
   while (true) {
-    const batch = loadGraph(rawRoot, { offset, limit: offset === 0 ? 24 : 80, strict, fallbackStore }, cwd);
+    const batch = loadGraph(rawRoot, {
+      offset, limit: offset === 0 ? 24 : 80, strict, fallbackStore, canonicalRoot: acc?.store.canonicalRoot,
+    }, cwd);
     if (!batch.store.available) return batch;
     acc = acc ? mergeGraphs(acc, batch) : batch;
     const next = batch.nextOffset;
