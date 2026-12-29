@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -510,6 +510,32 @@ test("files rewritten during a read are reread and fail when they keep changing"
   assert.throws(() => readStoreText(file, canonicalRoot, { header: true }), { code: "ECHANGED" });
   assert.equal(loadPage(root, "page", cwd), null);
   assert.throws(() => loadFullGraph(root, cwd, { strict: true }), { code: "ECHANGED" });
+});
+
+test("files moved out of the store or into excluded paths during a read are rejected", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const canonicalRoot = realpathSync(root);
+  mkdirSync(join(root, ".atlas/receipts"), { recursive: true });
+  const original = fs.readSync;
+  let move = null;
+  t.after(() => {
+    fs.readSync = original;
+    syncBuiltinESMExports();
+  });
+  fs.readSync = (...args) => {
+    const read = original(...args);
+    if (move) renameSync(...move);
+    move = null;
+    return read;
+  };
+  syncBuiltinESMExports();
+  const file = join(root, "page.md");
+  for (const destination of [join(cwd, "outside.md"), join(root, "moved.raw.md"), join(root, ".atlas/receipts/moved.md")]) {
+    writeFileSync(file, "---\ntitle: Safe\n---\nMoved body.\n");
+    move = [file, destination];
+    assert.equal(readStoreText(file, canonicalRoot, { header: true }), null, destination);
+  }
 });
 
 test("schema reads stop at raw headers on ordinary-named files", (t) => {

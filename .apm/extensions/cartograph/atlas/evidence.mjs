@@ -188,6 +188,8 @@ const sameVersion = (a, b) => a.size === b.size && a.mtimeNs === b.mtimeNs && a.
 // A file rewritten during the read is reread, so the approved header and the
 // returned body come from one version; one that keeps changing throws
 // ECHANGED, which strict scans treat as a failure that keeps the last graph.
+// The opened file's location is rechecked after every read, so a file moved
+// out of the store or into an excluded path is neither returned nor reread.
 export function readStoreText(path, canonicalRoot, { header = false, maxBytes = Infinity } = {}) {
   const fd = openSync(path, OPEN_FLAGS);
   try {
@@ -197,7 +199,7 @@ export function readStoreText(path, canonicalRoot, { header = false, maxBytes = 
       const version = readVersion(fd, header, maxBytes);
       if (version === null) return null;
       const after = fstatSync(fd, { bigint: true });
-      if (after.nlink !== 1n) return null;
+      if (after.nlink !== 1n || !openedInStore(path, fd, after, canonicalRoot)) return null;
       if (sameVersion(before, after) && (!version.complete || BigInt(version.bytes.length) === after.size)) {
         return { text: version.bytes.toString("utf8"), complete: version.complete };
       }
