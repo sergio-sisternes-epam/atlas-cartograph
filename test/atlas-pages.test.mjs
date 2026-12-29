@@ -5,7 +5,9 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, s
 import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { answerQuery, CHAT_ACTIVATION_PATH, MAX_CHAT_PAGE_BYTES, readChatPage, searchAtlas } from "../.apm/extensions/cartograph/atlas/chat.mjs";
+import {
+  answerQuery, CHAT_ACTIVATION_PATH, MAX_CHAT_PAGE_BYTES, MAX_SEARCH_READS, readChatPage, searchAtlas,
+} from "../.apm/extensions/cartograph/atlas/chat.mjs";
 import { linkGraph } from "../.apm/extensions/cartograph/atlas/link.mjs";
 import { referenceKey } from "../.apm/extensions/cartograph/atlas/resolve.mjs";
 import {
@@ -610,6 +612,29 @@ test("chat reads each node's exact file and only enough bytes for capped replies
   assert.equal(huge.truncated, true);
   assert.equal(Buffer.byteLength(huge.body), MAX_CHAT_PAGE_BYTES);
   assert.ok(bytes < 4 * MAX_CHAT_PAGE_BYTES, `read ${bytes} bytes`);
+});
+
+test("native search caps stale read attempts and inspects each mount once", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const stale = Array.from({ length: MAX_SEARCH_READS + 8 }, (_, i) => `work/stale-${i}.md`);
+  for (const path of stale) page(root, path, "Stale Beacon", "Visible beacon.");
+  const graph = loadFullGraph(root, cwd);
+  for (const path of stale) writeFileSync(join(root, path), "---\ntype: raw\n---\nPRIVATE beacon.\n");
+  const original = fs.openSync;
+  const opened = [];
+  t.after(() => {
+    fs.openSync = original;
+    syncBuiltinESMExports();
+  });
+  fs.openSync = (path, ...rest) => {
+    opened.push(String(path));
+    return original(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  assert.deepEqual(searchAtlas({ root, cwd, graph }, "beacon", { readableOnly: true }), []);
+  assert.equal(opened.filter((path) => path.includes("stale-")).length, MAX_SEARCH_READS);
+  assert.equal(opened.filter((path) => path.endsWith("SCHEMA.json")).length, 1);
 });
 
 test("single-Atlas query links retain ordinary Markdown page paths", (t) => {

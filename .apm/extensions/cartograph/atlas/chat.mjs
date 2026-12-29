@@ -1,14 +1,15 @@
-import { loadNodePage } from "./scan.mjs";
+import { nodePageLoader } from "./scan.mjs";
 import { fileURLToPath } from "node:url";
 
 export const CHAT_ACTIVATION_PATH = fileURLToPath(new URL("./cartograph-chat.md", import.meta.url));
 export const MAX_CHAT_PAGE_BYTES = 64 * 1024;
+export const MAX_SEARCH_READS = 16;
 
-// Reads exactly the node's own file through the evidence guard, bounded so a
-// large page cannot stall the canvas.
-function nodePage(state, node) {
+// Reads nodes' own files through the evidence guard, bounded so a large page
+// cannot stall the canvas. Reuse one loader per request to share mount metadata.
+function pageLoader(state) {
   const roots = state.roots?.length ? state.roots : state.root ? [state.root] : [];
-  return node ? loadNodePage(roots, node, state.cwd, { maxBodyBytes: MAX_CHAT_PAGE_BYTES }) : null;
+  return nodePageLoader(roots, state.cwd, { maxBodyBytes: MAX_CHAT_PAGE_BYTES });
 }
 
 function tokens(q) {
@@ -34,8 +35,13 @@ function excerpt(body, terms) {
 }
 
 // readableOnly drops hits whose page is missing or now excluded, so native chat
-// never receives cached titles or ids it cannot read.
+// never receives cached titles or ids it cannot read. Read attempts are capped
+// separately, so stale nodes cannot make one search try every matching file.
 export function searchAtlas(state, query, { readableOnly = false } = {}) {
+  return searchHits(state, query, pageLoader(state), readableOnly);
+}
+
+function searchHits(state, query, load, readableOnly) {
   const terms = tokens(query);
   if (!terms.length || !state.graph?.nodes?.length) return [];
   const scored = [];
@@ -50,9 +56,11 @@ export function searchAtlas(state, query, { readableOnly = false } = {}) {
   }
   scored.sort((a, b) => b.score - a.score);
   const top = [];
+  let reads = 0;
   for (const hit of scored) {
-    if (top.length === 8) break;
-    const page = nodePage(state, hit.node);
+    if (top.length === 8 || reads === MAX_SEARCH_READS) break;
+    reads++;
+    const page = load(hit.node);
     if (!page && readableOnly) continue;
     const body = page?.body || "";
     for (const t of terms) {
@@ -74,7 +82,7 @@ export function searchAtlas(state, query, { readableOnly = false } = {}) {
 // Native chat reads only graph pages, rechecked by the evidence guard on load.
 export function readChatPage(state, id) {
   const node = state.graph?.nodes?.find((item) => item.id === id);
-  const page = nodePage(state, node);
+  const page = node ? pageLoader(state)(node) : null;
   if (!page) return null;
   return { id: node.id, title: page.title, kind: page.kind, path: node.path, body: page.body, truncated: page.truncated };
 }
@@ -138,7 +146,8 @@ export function answerQuery(state, query) {
   if (!state.graph?.store?.available) {
     return { text: "No Atlas is open. Open a store first.", hits: [] };
   }
-  const hits = searchAtlas(state, q).slice(0, 3);
+  const load = pageLoader(state);
+  const hits = searchHits(state, q, load, false).slice(0, 3);
   if (!hits.length) {
     return {
       text: `No pages in **${state.graph.store.atlasId || state.graph.store.label}** matched “${q}”. Try a work_id, title, or kind.`,
@@ -146,7 +155,7 @@ export function answerQuery(state, query) {
     };
   }
   const lead = hits[0];
-  const page = nodePage(state, state.graph.nodes.find((node) => node.id === lead.id));
+  const page = load(state.graph.nodes.find((node) => node.id === lead.id));
   const leadText = firstSentence(page?.body || lead.snippet) || lead.path;
   const text = [
     `**${lead.title}** — ${leadText}`,

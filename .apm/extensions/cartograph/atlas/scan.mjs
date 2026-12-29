@@ -353,19 +353,27 @@ function pageFromStore(store, id) {
   return null;
 }
 
-// Loads exactly a graph node's own file from its mounted store, without the
-// id fallbacks that could resolve a sibling such as notes.md for notes.md.md.
-export function loadNodePage(roots, node, cwd, { maxBodyBytes } = {}) {
-  if (typeof node?.path !== "string" || typeof node.storeRoot !== "string") return null;
-  for (const root of (roots || []).filter(Boolean)) {
-    const store = inspectRoot(root, cwd);
-    if (!store.available || store.root !== node.storeRoot) continue;
-    const canonicalRoot = realpathSync(store.root);
-    const file = resolve(store.root, node.path);
-    const target = locatePage(store, canonicalRoot, file);
-    return target && target !== EXCLUDED ? readPage(store, canonicalRoot, file, target, maxBodyBytes) : null;
+// Returns a loader for graph nodes' exact files from their mounted stores,
+// without the id fallbacks that could resolve notes.md for notes.md.md. Each
+// mount is inspected at most once per loader, so one search reuses metadata.
+export function nodePageLoader(roots, cwd, { maxBodyBytes } = {}) {
+  const mounts = new Map();
+  const mounted = new Set((roots || []).filter(Boolean).map((root) => sanitizeRoot(root, cwd)));
+  function mount(root) {
+    if (!mounts.has(root)) {
+      const store = inspectRoot(root, cwd);
+      mounts.set(root, store.available ? { store, canonicalRoot: realpathSync(store.root) } : null);
+    }
+    return mounts.get(root);
   }
-  return null;
+  return (node) => {
+    if (typeof node?.path !== "string" || !mounted.has(node.storeRoot)) return null;
+    const entry = mount(node.storeRoot);
+    if (!entry) return null;
+    const file = resolve(entry.store.root, node.path);
+    const target = locatePage(entry.store, entry.canonicalRoot, file);
+    return target && target !== EXCLUDED ? readPage(entry.store, entry.canonicalRoot, file, target, maxBodyBytes) : null;
+  };
 }
 
 export function loadPage(rawRoot, nodeId, cwd) {
