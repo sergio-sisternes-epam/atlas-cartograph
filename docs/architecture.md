@@ -10,8 +10,8 @@ hand-authored; there is no generated marketplace site or documentation generator
 | `server.mjs` | Per-canvas loopback HTTP server, Atlas state, full-state SSE |
 | `build-info.mjs` | Runtime version/source SHA; Git on source checkouts, then package/file stamps |
 | `atlas/` | Store discovery, Markdown parsing, node linking and multi-Atlas merge |
-| `atlas/chat.mjs` | Compact host-session activation card and local-search fallback for HTTP/dev |
-| `atlas/cartograph-chat.md` | Bundled answering activation: Atlas recall query only, cite, report progress and acknowledge delivery |
+| `atlas/chat.mjs` | Compact host-session activation card, guarded chat search/page reads and local-search fallback for HTTP/dev |
+| `atlas/cartograph-chat.md` | Bundled answering activation: guarded `search_atlas`/`read_page` only, cite, report progress and acknowledge delivery |
 | `atlas/chat-requests.mjs` | Bounded per-instance requests, idempotent replies, timeout and close cleanup |
 | `atlas/evidence.mjs` | Fail-closed Atlas raw evidence guard: evidence names, hidden paths, hard links, raw headers and opened-file confinement |
 | `atlas/schema.mjs` | Confined metadata-only schema catalog and deterministic ownership diagnostics |
@@ -96,8 +96,12 @@ card with `activation: "cartograph-chat"`, `activation_path`, `routing`,
 embedded newlines and quotes cannot introduce card fields. The absolute
 `activation_path` resolves to `atlas/cartograph-chat.md` in the runtime bundle.
 The card contains no page bodies or duplicated answering/delivery instructions;
-the agent loads that bundled file for the complete workflow. Atlas remains the
-retrieval substrate, not the owner of the chat transport.
+the agent loads that bundled file for the complete workflow. The agent reads
+mounted pages only through the `search_atlas` and `read_page` canvas actions,
+which accept calls from the canvas's own session and reuse the graph's raw
+evidence guard. `read_page` accepts only graph node ids, rechecks the page on
+load and truncates bodies over 64 KiB. Atlas recall is not used, because it
+does not skip nested hidden paths or every hard-linked file.
 
 The agent calls `update_chat` with `status: working` when it begins and at
 meaningful task-stage changes. Optional `text` is a nonempty, single-line

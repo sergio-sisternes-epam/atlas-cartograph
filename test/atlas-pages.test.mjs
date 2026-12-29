@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { answerQuery, CHAT_ACTIVATION_PATH, searchAtlas } from "../.apm/extensions/cartograph/atlas/chat.mjs";
+import { answerQuery, CHAT_ACTIVATION_PATH, MAX_CHAT_PAGE_BYTES, readChatPage, searchAtlas } from "../.apm/extensions/cartograph/atlas/chat.mjs";
 import { linkGraph } from "../.apm/extensions/cartograph/atlas/link.mjs";
 import { referenceKey } from "../.apm/extensions/cartograph/atlas/resolve.mjs";
 import {
@@ -384,18 +386,16 @@ test("raw header checks use original bytes, exact delimiters and Atlas line endi
   }
 });
 
-test("native chat activation answers only from Atlas query results and never runs atlas evidence", () => {
+test("native chat activation answers only from guarded Cartograph reads and never runs atlas evidence", () => {
   const activation = readFileSync(CHAT_ACTIVATION_PATH, "utf8").replace(/\s+/g, " ");
-  assert.match(activation, /Use only content returned by the Atlas skill's query path/);
+  assert.match(activation, /Use only content returned by Cartograph's guarded canvas actions on the SAME `instanceId`/);
+  assert.match(activation, /`search_atlas` with `\{query\}`/);
+  assert.match(activation, /`read_page` with `\{nodeId\}`/);
+  assert.match(activation, /Do not run `atlas recall` or other Atlas commands against the mounted roots/);
   assert.match(activation, /do not open pages or other files directly/);
   assert.match(activation, /do not run `atlas evidence` or quote its output here/);
   assert.match(activation, /tell the user to run `atlas evidence` themselves/);
-  assert.match(activation, /<launcher> recall run <question> --root <root> --scope store --json/);
-  assert.match(activation, /each one literal argument/);
-  assert.match(activation, /Prefer the installed Atlas skill's bundled launcher, `python3 <atlas-skill>\/scripts\/atlas\.py`/);
-  assert.match(activation, /run `<launcher> --version` and use that launcher only if it reports Atlas 0\.15\.0 or later/);
-  assert.match(activation, /If no launcher reports Atlas 0\.15\.0 or later, skip mounted retrieval/);
-  assert.match(activation, /Skip the recall workflow's page-opening and receipt steps/);
+  assert.doesNotMatch(activation, /recall run|--scope|scripts\/atlas\.py/);
   assert.doesNotMatch(activation, /read the relevant Markdown pages it returns|quote captures only through/);
 });
 
@@ -439,6 +439,29 @@ test("a page swapped for a named pipe is rejected without blocking", { skip: pro
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000 });
   assert.equal(child.signal, null, "readStoreFile blocked on a FIFO");
   assert.equal(child.stdout.trim(), "null");
+});
+
+test("files unlinked while open are rejected despite their descriptor path", { skip: process.platform !== "linux" }, (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const capture = join(root, "capture.raw.md");
+  const original = { openSync: fs.openSync, fstatSync: fs.fstatSync };
+  t.after(() => {
+    Object.assign(fs, original);
+    syncBuiltinESMExports();
+  });
+  for (const name of ["openSync", "fstatSync"]) {
+    writeFileSync(capture, "PRIVATE capture.\n");
+    Object.assign(fs, original, {
+      [name]: (...args) => {
+        const result = original[name](...args);
+        rmSync(capture);
+        return result;
+      },
+    });
+    syncBuiltinESMExports();
+    assert.equal(readStoreFile(capture, realpathSync(root)), null, name);
+  }
 });
 
 test("schema metadata never reads Atlas evidence, hidden paths or hard links", (t) => {
@@ -517,6 +540,34 @@ test("missing qualified pages never fall back to other mounts, including stale q
   assert.doesNotMatch(reply.text, /First Atlas content/);
   assert.match(reply.text, /\]\(two::work\/shared\)/);
   assert.equal(loadPageFromRoots([second, first], "work/shared", cwd)?.storeRoot, first);
+});
+
+test("chat search and page reads recheck the evidence guard and bound page bodies", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  page(root, "work/beacon.md", "Beacon", "Public beacon notes.");
+  page(root, "work/beacon-log.md", "Beacon Log", "Visible beacon log.");
+  page(root, "work/beacon-copy.md", "Beacon Copy", "Visible beacon copy.");
+  page(root, "work/beacon-long.md", "Beacon Long", `${"é".repeat(MAX_CHAT_PAGE_BYTES)}`);
+  const graph = loadFullGraph(root, cwd);
+  const state = { root, cwd, graph };
+  const id = (title) => graph.nodes.find((node) => node.title === title).id;
+  assert.deepEqual(readChatPage(state, id("Beacon")), {
+    id: id("Beacon"), title: "Beacon", kind: "work", path: "work/beacon.md", body: "Public beacon notes.", truncated: false,
+  });
+  const long = readChatPage(state, id("Beacon Long"));
+  assert.equal(long.truncated, true);
+  assert.ok(Buffer.byteLength(long.body) <= MAX_CHAT_PAGE_BYTES);
+  assert.doesNotMatch(long.body, /\uFFFD/);
+  writeFileSync(join(root, "work/beacon-log.md"), "---\ntype: raw\n---\nPRIVATE capture.\n");
+  writeFileSync(join(root, "private.md"), "PRIVATE linked payload.\n");
+  rmSync(join(root, "work/beacon-copy.md"));
+  linkSync(join(root, "private.md"), join(root, "work/beacon-copy.md"));
+  for (const title of ["Beacon Log", "Beacon Copy"]) assert.equal(readChatPage(state, id(title)), null, title);
+  for (const unlisted of ["private", "SCHEMA.json", "../outside", "work/beacon-log.raw"]) {
+    assert.equal(readChatPage(state, unlisted), null, unlisted);
+  }
+  assert.doesNotMatch(JSON.stringify(searchAtlas(state, "beacon")), /PRIVATE/);
 });
 
 test("single-Atlas query links retain ordinary Markdown page paths", (t) => {

@@ -99,10 +99,9 @@
   `.atlas/receipts/`) by both paths, every hard-linked file and any bounded
   header Atlas could read as `type: raw`, failing closed when unclassifiable.
   Open without blocking and recheck confinement on the opened descriptor.
-  Page and schema reads share `atlas/evidence.mjs`. Native chat answers only
-  from store-scoped `atlas recall run` output, preferring the bundled skill
-  launcher and requiring it (or `atlas`) to report Atlas 0.15.0 or later,
-  never page opening, direct file reads or `atlas evidence` output.
+  Page and schema reads share `atlas/evidence.mjs`. Native chat reads mounted
+  pages only through the session-bound `search_atlas`/`read_page` actions,
+  never Atlas recall, page opening, direct file reads or `atlas evidence`.
 - Chat full-screen mode fills only the canvas, preserving the graph and draft.
   Keep covered controls inert; Restore or Escape returns to the drawer, and
   Close folds either size. Do not use host fullscreen APIs or reset chat history.

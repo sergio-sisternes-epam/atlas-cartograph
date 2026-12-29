@@ -228,13 +228,12 @@ only a compact `cartograph-chat` activation card: the bundled activation path,
 your question, open Atlas identities/roots, selection, query and request routing.
 No page bodies or repeated answering instructions are included.
 The bundled `atlas/cartograph-chat.md` activation directs the
-agent to answer only from store-scoped `atlas recall run` output for each
-mounted root (no page opening, direct file reads, raw evidence or
-`atlas evidence` quotes), cite sources, and
+agent to answer only from Cartograph's guarded `search_atlas` and `read_page`
+canvas actions (no Atlas recall, page opening, direct file reads, raw evidence
+or `atlas evidence` quotes), cite sources, and
 send the answer back to this drawer with the `update_chat` canvas action.
-It prefers the bundled Atlas skill launcher over `atlas` on the PATH and
-searches only with a launcher that reports Atlas 0.15.0 or later; otherwise
-it skips mounted retrieval and says the mounted Atlases could not be searched.
+Both actions apply the same raw-evidence rules as the map and accept calls only
+from the session that opened the canvas.
 
 **Waiting for Copilot…** means the request is queued. Once the agent starts,
 short stage labels such as **Searching the Atlas**, **Reading pages**, and

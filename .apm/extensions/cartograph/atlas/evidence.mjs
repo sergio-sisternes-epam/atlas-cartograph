@@ -137,7 +137,9 @@ function openedInStore(path, fd, opened, canonicalRoot) {
   const allowed = (canonical) => isPathWithin(canonicalRoot, canonical) &&
     !isHiddenStorePath(canonicalRoot, canonical) && !isRawEvidencePath(canonical);
   const actual = handlePath(fd);
-  if (actual !== null) return allowed(actual);
+  // Linux marks an unlinked file's handle path " (deleted)", which would hide
+  // its real name from the evidence checks.
+  if (actual !== null) return !actual.endsWith(" (deleted)") && allowed(actual);
   let before;
   let current;
   let after;
@@ -161,7 +163,7 @@ export function readStoreFile(path, canonicalRoot, { header = false } = {}) {
   const fd = openSync(path, OPEN_FLAGS);
   try {
     const st = fstatSync(fd, { bigint: true });
-    if (!st.isFile() || st.nlink > 1n || !openedInStore(path, fd, st, canonicalRoot)) return null;
+    if (!st.isFile() || st.nlink !== 1n || !openedInStore(path, fd, st, canonicalRoot)) return null;
     const chunks = [];
     let size = 0;
     let evidence = header ? undefined : false;

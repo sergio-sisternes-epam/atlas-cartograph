@@ -2,6 +2,7 @@ import { loadPageFromRoots } from "./scan.mjs";
 import { fileURLToPath } from "node:url";
 
 export const CHAT_ACTIVATION_PATH = fileURLToPath(new URL("./cartograph-chat.md", import.meta.url));
+export const MAX_CHAT_PAGE_BYTES = 64 * 1024;
 
 function queryPage(state, id) {
   const roots = state.roots?.length ? state.roots : state.root ? [state.root] : [];
@@ -61,6 +62,19 @@ export function searchAtlas(state, query) {
     path: h.node.path,
     snippet: h.snippet,
   }));
+}
+
+// Native chat reads only graph pages, rechecked by the evidence guard on load.
+export function readChatPage(state, id) {
+  const node = state.graph?.nodes?.find((item) => item.id === id);
+  const page = node ? queryPage(state, node.id) : null;
+  if (!page) return null;
+  const bytes = Buffer.from(page.body || "", "utf8");
+  const truncated = bytes.length > MAX_CHAT_PAGE_BYTES;
+  const body = truncated
+    ? bytes.subarray(0, MAX_CHAT_PAGE_BYTES).toString("utf8").replace(/\uFFFD$/, "")
+    : bytes.toString("utf8");
+  return { id: node.id, title: page.title, kind: page.kind, path: node.path, body, truncated };
 }
 
 function chatStores(state) {
