@@ -10,9 +10,11 @@
   page loads skip `*.raw.md` envelopes, `*.raw.blob` payloads and symlinks to
   them. They also skip hidden store paths such as `.atlas/receipts/` and every
   hard-linked file, and drop pages whose bounded header Atlas could read as
-  `type: raw`. Unterminated, oversized, invalid UTF-8 or otherwise
-  unclassifiable headers fail closed. Native chat answers only from Atlas
-  query results and never reads files directly or quotes `atlas evidence`.
+  `type: raw`. Unterminated, oversized, invalid UTF-8, control-character or
+  otherwise unclassifiable headers fail closed. Each opened page or schema
+  file is rechecked against its mounted store. Native chat answers only from
+  `atlas recall run` output and never opens pages, reads files directly or
+  quotes `atlas evidence`.
   Restricted captures are therefore read only through `atlas evidence`, which
   verifies receipts and store access.
 

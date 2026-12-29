@@ -98,8 +98,9 @@
   `*.raw.blob` by requested and canonical path, hidden store paths (such as
   `.atlas/receipts/`) by both paths, every hard-linked file and any bounded
   header Atlas could read as `type: raw`, failing closed when unclassifiable.
-  Native chat answers only from Atlas query results, never direct file reads
-  or `atlas evidence` output.
+  Recheck confinement on the opened descriptor. Page and schema reads share
+  `atlas/evidence.mjs`. Native chat answers only from `atlas recall run`
+  output, never page opening, direct file reads or `atlas evidence` output.
 - Chat full-screen mode fills only the canvas, preserving the graph and draft.
   Keep covered controls inert; Restore or Escape returns to the drawer, and
   Close folds either size. Do not use host fullscreen APIs or reset chat history.

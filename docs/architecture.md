@@ -11,8 +11,9 @@ hand-authored; there is no generated marketplace site or documentation generator
 | `build-info.mjs` | Runtime version/source SHA; Git on source checkouts, then package/file stamps |
 | `atlas/` | Store discovery, Markdown parsing, node linking and multi-Atlas merge |
 | `atlas/chat.mjs` | Compact host-session activation card and local-search fallback for HTTP/dev |
-| `atlas/cartograph-chat.md` | Bundled answering activation: read evidence, cite, report progress and acknowledge delivery |
+| `atlas/cartograph-chat.md` | Bundled answering activation: Atlas recall query only, cite, report progress and acknowledge delivery |
 | `atlas/chat-requests.mjs` | Bounded per-instance requests, idempotent replies, timeout and close cleanup |
+| `atlas/evidence.mjs` | Fail-closed Atlas raw evidence guard: evidence names, hidden paths, hard links, raw headers and opened-file confinement |
 | `atlas/schema.mjs` | Confined metadata-only schema catalog and deterministic ownership diagnostics |
 | `atlas/watch.mjs` | Replaceable, unprivileged open-root filesystem change source |
 | `atlas/live.mjs` | Debounced rescans, watcher status and explicit creation/deletion deltas |

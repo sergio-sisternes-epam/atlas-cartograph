@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isPathWithin } from "../paths.mjs";
+import { isHiddenStorePath, isRawEvidencePath, readStoreFile } from "./evidence.mjs";
 
 const MAX_SCHEMA_BYTES = 1024 * 1024;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -15,19 +16,28 @@ export function readSchemaCatalog(root) {
   const catalog = { scope, schemas: [], diagnostics: [] };
   const canonicalRoot = realpathSync(root);
   const diagnostic = (source, code, message) => catalog.diagnostics.push({ scope, source, code, message });
+  const excluded = (source) => {
+    diagnostic(source, "excluded-file", "Schema metadata resolves to Atlas evidence, a hidden path or a hard link.");
+    return null;
+  };
   function read(source, optional = false) {
     try {
-      const target = realpathSync(join(root, source));
+      const requested = join(root, source);
+      const target = realpathSync(requested);
       if (!isPathWithin(canonicalRoot, target)) {
         diagnostic(source, "outside-store", "Schema metadata points outside its mounted store.");
         return null;
       }
+      if (isHiddenStorePath(root, requested) || isHiddenStorePath(canonicalRoot, target) ||
+        isRawEvidencePath(requested, target)) return excluded(source);
       const info = statSync(target);
       if (!info.isFile() || info.size > MAX_SCHEMA_BYTES) {
         diagnostic(source, "invalid-file", "Schema metadata must be a regular JSON file of at most 1 MiB.");
         return null;
       }
-      const data = JSON.parse(readFileSync(target, "utf8"));
+      const text = readStoreFile(target, canonicalRoot);
+      if (text === null) return excluded(source);
+      const data = JSON.parse(text);
       if (!object(data)) {
         diagnostic(source, "invalid-object", "Schema metadata must be a JSON object.");
         return null;

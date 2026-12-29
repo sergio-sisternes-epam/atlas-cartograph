@@ -13,6 +13,8 @@ import {
   loadPage,
   loadPageFromRoots,
 } from "../.apm/extensions/cartograph/atlas/scan.mjs";
+import { readSchemaCatalog } from "../.apm/extensions/cartograph/atlas/schema.mjs";
+import { readStoreFile } from "../.apm/extensions/cartograph/atlas/evidence.mjs";
 
 function workspace(t) {
   const cwd = realpathSync(mkdtempSync(resolve("test/.atlas-pages-")));
@@ -270,6 +272,7 @@ test("Atlas raw evidence stays out of scans and page loads, including aliases an
     quoted: '---\n"type": raw\n---\n', flow: "---\n{type: raw}\n---\n", comment: "---\ntype: RAW # capture\n---\n",
     escaped: '---\ntype: "r\\u0061w"\n---\n', folded: "---\ntype: >-\n  raw\n---\n", lines: "---\rtype: raw\r---\r",
     separator: "---\ntitle: Notes\u2028type: raw\n---\n", open: "---\ntitle: Unterminated\n",
+    control: "---\ntype\x1f: raw\n---\n",
   };
   mkdirSync(join(root, "typed"));
   for (const [name, header] of Object.entries(headers)) writeFileSync(join(root, `typed/${name}.md`), `${header}Hidden.\n`);
@@ -386,6 +389,8 @@ test("native chat activation answers only from Atlas query results and never run
   assert.match(activation, /do not open pages or other files directly/);
   assert.match(activation, /do not run `atlas evidence` or quote its output here/);
   assert.match(activation, /tell the user to run `atlas evidence` themselves/);
+  assert.match(activation, /run `atlas recall run "<question>" --root <root>` for each mounted root/);
+  assert.match(activation, /Skip the recall workflow's page-opening and receipt steps/);
   assert.doesNotMatch(activation, /read the relevant Markdown pages it returns|quote captures only through/);
 });
 
@@ -399,6 +404,45 @@ test("schema symlinks cannot read metadata outside the mounted root", (t) => {
   const graph = loadFullGraph(root, cwd, { strict: true });
   assert.notEqual(graph.store.atlasId, "private-id");
   assert.equal(graph.nodes.length, 1);
+});
+
+test("opened files are rechecked against the store and evidence rules before reading", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const canonicalRoot = realpathSync(root);
+  page(root, "index.md", "Index", "Inside.");
+  page(cwd, "outside.md", "Outside", "Never read.");
+  mkdirSync(join(root, ".atlas/receipts"), { recursive: true });
+  writeFileSync(join(root, ".atlas/receipts/r.receipt.json"), "{}\n");
+  symlinkSync(join(cwd, "outside.md"), join(root, "swapped.md"), "file");
+  symlinkSync(join(root, ".atlas/receipts/r.receipt.json"), join(root, "receipt.md"), "file");
+  writeFileSync(join(root, "capture.raw.blob"), "payload\n");
+  symlinkSync(join(root, "capture.raw.blob"), join(root, "payload.md"), "file");
+  assert.match(readStoreFile(join(root, "index.md"), canonicalRoot), /Inside\./);
+  for (const name of ["swapped.md", "receipt.md", "payload.md"]) {
+    assert.equal(readStoreFile(join(root, name), canonicalRoot), null, name);
+  }
+});
+
+test("schema metadata never reads Atlas evidence, hidden paths or hard links", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  mkdirSync(join(root, ".atlas/receipts"), { recursive: true });
+  mkdirSync(join(root, "schema.d"));
+  const leaked = (id) => JSON.stringify({ atlas_id: id, templates: { by_type: { [id]: {} } } });
+  writeFileSync(join(root, ".atlas/receipts/r.receipt.json"), leaked("receipt-id"));
+  writeFileSync(join(root, "capture.raw.blob"), leaked("payload-type"));
+  writeFileSync(join(root, "linked.json"), leaked("linked-type"));
+  rmSync(join(root, "SCHEMA.json"));
+  symlinkSync(join(root, ".atlas/receipts/r.receipt.json"), join(root, "SCHEMA.json"), "file");
+  symlinkSync(join(root, "capture.raw.blob"), join(root, "schema.d/payload.json"), "file");
+  linkSync(join(root, "linked.json"), join(root, "schema.d/linked.json"));
+  const catalog = readSchemaCatalog(root);
+  assert.equal(catalog.atlasId, undefined);
+  assert.doesNotMatch(JSON.stringify(catalog), /receipt-id|payload-type|linked-type/);
+  assert.deepEqual(catalog.diagnostics.map((item) => [item.source, item.code]).sort(), [
+    ["SCHEMA.json", "excluded-file"], ["schema.d/linked.json", "excluded-file"], ["schema.d/payload.json", "excluded-file"],
+  ]);
 });
 
 test("qualified queries use their own Atlas for snippets, lead excerpts and Markdown navigation", (t) => {

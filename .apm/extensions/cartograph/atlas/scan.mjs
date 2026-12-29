@@ -1,13 +1,4 @@
-import {
-  closeSync,
-  existsSync,
-  fstatSync,
-  openSync,
-  readdirSync,
-  readSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { isPathWithin } from "../paths.mjs";
 import { allPresetSpecs, configuredPresetSpecs, labelFor } from "./catalog.mjs";
@@ -26,6 +17,7 @@ import {
   sourcesOf,
   stripMarkdownCode,
 } from "./parse.mjs";
+import { isHiddenStorePath, isRawEvidencePage, isRawEvidencePath, readStoreFile } from "./evidence.mjs";
 import { countKinds, linkGraph, withDegrees } from "./link.mjs";
 import { combineAtlases, mergeGraphs } from "./merge.mjs";
 import { pageIdentity } from "./identity.mjs";
@@ -56,145 +48,6 @@ export function isIgnoredAtlasPath(path) {
 function confinedPath(root, path) {
   const canonical = realpathSync(path);
   return isPathWithin(root, canonical) ? canonical : null;
-}
-
-// Atlas raw evidence is readable only through `atlas evidence`, which verifies
-// receipts and store-specific access. Skip evidence names, hidden store paths
-// such as `.atlas/receipts/`, every hard link (its other names cannot be
-// verified) and any header Atlas could read as `type: raw`, failing closed
-// when a header cannot be classified.
-const HEADER_LIMIT = 1_000_000;
-const READ_CHUNK = 64 * 1024;
-const PLAIN_KEY = /^[\p{L}\p{N}_][^"'\\#{}[\]&*!|>%@`,?]*$/u;
-const LINE_SEPARATORS = /[\v\f\x1c-\x1e\x85\u2028\u2029]/;
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-function isRawEvidencePath(...paths) {
-  return paths.some((path) => /\.raw\.(?:md|blob)$/i.test(String(path ?? "")));
-}
-
-function isHiddenStorePath(root, path) {
-  return relative(root, path).split(/[\\/]/).some((part) => part.startsWith("."));
-}
-
-function isRawEvidencePage(meta) {
-  return typeof meta.type === "string" && meta.type.trim().toLowerCase() === "raw";
-}
-
-function isRawValue(value) {
-  return value.replace(/^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g, "").toLowerCase() === "raw";
-}
-
-// Anything other than a single-line plain or quoted string is unclassifiable.
-function rawTypeValue(value, continued) {
-  if (!value) return continued;
-  if (continued || /^[[{*&!|>%@`]/.test(value)) return true;
-  if (value[0] === '"') {
-    const quoted = value.match(/^("(?:[^"\\]|\\.)*")(?:\s+#.*)?\s*$/);
-    try {
-      return isRawValue(JSON.parse(quoted[1]));
-    } catch {
-      return true;
-    }
-  }
-  if (value[0] === "'") {
-    const quoted = value.match(/^'((?:[^']|'')*)'(?:\s+#.*)?\s*$/);
-    return !quoted || isRawValue(quoted[1].replace(/''/g, "'"));
-  }
-  const plain = value.replace(/\s#.*$/, "");
-  return /:(?:\s|$)/.test(plain) || isRawValue(plain);
-}
-
-// Top-level entries as Atlas's legacy header reader groups them.
-function headerEntries(block) {
-  const entries = [];
-  let base = null;
-  for (const line of block.split("\n")) {
-    if (/^\.\.\.(?:[ \t]+#.*)?[ \t]*$/.test(line)) {
-      base = null;
-      continue;
-    }
-    const body = line.replace(/^ +/, "");
-    const indent = line.length - body.length;
-    if (base === null && body && body[0] !== "#") base = indent;
-    if (entries.length && (!body || "\t#-:".includes(body[0]) || base === null || indent > base)) {
-      entries.at(-1).push(line);
-    } else {
-      entries.push([line]);
-    }
-  }
-  return entries;
-}
-
-function rawHeaderEntry(lines) {
-  if (lines.every((line) => !line.trim() || line.trim().startsWith("#"))) return false;
-  const entry = lines.join("\n");
-  let key = (entry.includes(":") ? lines[0].split(":", 1)[0] : lines[0]).trim();
-  if (key !== "type" && PLAIN_KEY.test(key)) return false;
-  let value;
-  if (key === "type") {
-    const colon = lines[0].indexOf(":");
-    if (colon < 0) return true;
-    value = lines[0].slice(colon + 1);
-  } else {
-    // Quoted keys can be decoded; other YAML key forms fail closed if they could spell `type`.
-    const quoted = lines[0].match(/^\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*:(.*)$/);
-    if (!quoted) return /type|\\|\*/.test(entry);
-    try {
-      key = quoted[1][0] === '"' ? JSON.parse(quoted[1]) : quoted[1].slice(1, -1).replace(/''/g, "'");
-    } catch {
-      return true;
-    }
-    if (key !== "type") return false;
-    value = quoted[2];
-  }
-  const continued = lines.slice(1).some((line) => line.trim() && !line.trim().startsWith("#"));
-  return rawTypeValue(value.trim(), continued);
-}
-
-// true: evidence or unclassifiable; false: ordinary page; undefined: read more.
-// Delimiters, size and encoding are checked on the original bytes, as Atlas does.
-function rawHeader(bytes, complete) {
-  const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
-  if (bytes.length < bom + 4) return complete ? false : undefined;
-  const ending = bytes[bom + 3];
-  if (bytes.toString("latin1", bom, bom + 3) !== "---" || (ending !== 0x0a && ending !== 0x0d)) return false;
-  const start = bom + (ending === 0x0d && bytes[bom + 4] === 0x0a ? 5 : 4);
-  const lines = bytes.toString("latin1", start);
-  const close = lines.search(complete ? /(?<=^|[\r\n])---(?=[\r\n]|$)/ : /(?<=^|[\r\n])---(?=[\r\n])/);
-  if (close < 0) return complete || lines.length > HEADER_LIMIT || undefined;
-  if (close > HEADER_LIMIT) return true;
-  let header;
-  try {
-    header = utf8.decode(bytes.subarray(start, start + close));
-  } catch {
-    return true;
-  }
-  if (LINE_SEPARATORS.test(header)) return true;
-  return headerEntries(header.replace(/\r\n?/g, "\n").replace(/\n$/, "")).some(rawHeaderEntry);
-}
-
-function readAtlasPage(path) {
-  const fd = openSync(path, "r");
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.nlink > 1) return null;
-    const chunks = [];
-    let size = 0;
-    let evidence;
-    for (;;) {
-      const chunk = Buffer.allocUnsafe(READ_CHUNK);
-      const read = readSync(fd, chunk, 0, READ_CHUNK, size);
-      if (read) chunks.push(chunk.subarray(0, read));
-      size += read;
-      evidence ??= rawHeader(Buffer.concat(chunks, size), read === 0);
-      if (evidence === true) return null;
-      if (!read) break;
-    }
-    return Buffer.concat(chunks, size).toString("utf8");
-  } finally {
-    closeSync(fd);
-  }
 }
 
 function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancestors = new Set()) {
@@ -344,7 +197,7 @@ function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = fals
       if (!isPathWithin(storeRoot, full) || isHiddenStorePath(storeRoot, full)) continue;
       const target = confinedPath(canonicalRoot, full);
       if (!target || isHiddenStorePath(canonicalRoot, target) || isRawEvidencePath(full, target)) continue;
-      text = readAtlasPage(target);
+      text = readStoreFile(target, canonicalRoot, { header: true });
       if (text === null) continue;
     } catch (error) {
       if (strict && !["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw error;
@@ -466,7 +319,7 @@ function pageFromStore(store, id) {
   }
   if (!file) return null;
   const rel = relative(store.root, file).replace(/\\/g, "/");
-  const text = readAtlasPage(target);
+  const text = readStoreFile(target, canonicalRoot, { header: true });
   if (text === null) return null;
   const { meta, body } = parseFrontmatter(text);
   if (isRawEvidencePage(meta)) return null;
