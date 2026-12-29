@@ -126,7 +126,7 @@ const session = await joinSession({
           },
           handler: async (ctx) => {
             const entry = requireChatEntry(ctx, "Atlas chat reads must come from the session that opened this canvas.");
-            return { results: searchAtlas(entry.state, ctx.input.query) };
+            return { results: searchAtlas(entry.state, ctx.input.query, { readableOnly: true }) };
           },
         },
         {

@@ -464,6 +464,17 @@ test("files unlinked while open are rejected despite their descriptor path", { s
   }
 });
 
+test("schema reads stop at raw headers on ordinary-named files", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  writeFileSync(join(root, "notes.md"), "---\ntype: raw\n---\nPRIVATE capture.\n");
+  rmSync(join(root, "SCHEMA.json"));
+  symlinkSync(join(root, "notes.md"), join(root, "SCHEMA.json"), "file");
+  assert.deepEqual(readSchemaCatalog(root).diagnostics.map((item) => [item.source, item.code]), [
+    ["SCHEMA.json", "excluded-file"],
+  ]);
+});
+
 test("schema metadata never reads Atlas evidence, hidden paths or hard links", (t) => {
   const cwd = workspace(t);
   const root = store(cwd, "one");
@@ -568,6 +579,37 @@ test("chat search and page reads recheck the evidence guard and bound page bodie
     assert.equal(readChatPage(state, unlisted), null, unlisted);
   }
   assert.doesNotMatch(JSON.stringify(searchAtlas(state, "beacon")), /PRIVATE/);
+  assert.deepEqual(searchAtlas(state, "beacon", { readableOnly: true }).map((hit) => hit.id).sort(),
+    [id("Beacon"), id("Beacon Long")].sort());
+});
+
+test("chat reads each node's exact file and only enough bytes for capped replies", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  page(root, "notes.md", "Notes", "Short notes body.");
+  page(root, "notes.md.md", "Notes Twice", "Distinct doubled body.");
+  page(root, "huge.md", "Huge", "x".repeat(4 * 1024 * 1024));
+  const graph = loadFullGraph(root, cwd);
+  const state = { root, cwd, graph };
+  const node = (title) => graph.nodes.find((item) => item.title === title);
+  assert.equal(readChatPage(state, node("Notes Twice").id).body, "Distinct doubled body.");
+  assert.match(searchAtlas(state, "twice").find((hit) => hit.title === "Notes Twice").snippet, /^Distinct doubled/);
+  const original = fs.readSync;
+  let bytes = 0;
+  t.after(() => {
+    fs.readSync = original;
+    syncBuiltinESMExports();
+  });
+  fs.readSync = (...args) => {
+    const read = original(...args);
+    bytes += read;
+    return read;
+  };
+  syncBuiltinESMExports();
+  const huge = readChatPage(state, node("Huge").id);
+  assert.equal(huge.truncated, true);
+  assert.equal(Buffer.byteLength(huge.body), MAX_CHAT_PAGE_BYTES);
+  assert.ok(bytes < 4 * MAX_CHAT_PAGE_BYTES, `read ${bytes} bytes`);
 });
 
 test("single-Atlas query links retain ordinary Markdown page paths", (t) => {

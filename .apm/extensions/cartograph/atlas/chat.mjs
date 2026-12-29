@@ -1,12 +1,14 @@
-import { loadPageFromRoots } from "./scan.mjs";
+import { loadNodePage } from "./scan.mjs";
 import { fileURLToPath } from "node:url";
 
 export const CHAT_ACTIVATION_PATH = fileURLToPath(new URL("./cartograph-chat.md", import.meta.url));
 export const MAX_CHAT_PAGE_BYTES = 64 * 1024;
 
-function queryPage(state, id) {
+// Reads exactly the node's own file through the evidence guard, bounded so a
+// large page cannot stall the canvas.
+function nodePage(state, node) {
   const roots = state.roots?.length ? state.roots : state.root ? [state.root] : [];
-  return loadPageFromRoots(roots, id, state.cwd);
+  return node ? loadNodePage(roots, node, state.cwd, { maxBodyBytes: MAX_CHAT_PAGE_BYTES }) : null;
 }
 
 function tokens(q) {
@@ -31,7 +33,9 @@ function excerpt(body, terms) {
   return `${start ? "…" : ""}${text.slice(start, start + 200)}${text.length > start + 200 ? "…" : ""}`;
 }
 
-export function searchAtlas(state, query) {
+// readableOnly drops hits whose page is missing or now excluded, so native chat
+// never receives cached titles or ids it cannot read.
+export function searchAtlas(state, query, { readableOnly = false } = {}) {
   const terms = tokens(query);
   if (!terms.length || !state.graph?.nodes?.length) return [];
   const scored = [];
@@ -45,14 +49,17 @@ export function searchAtlas(state, query) {
     if (score) scored.push({ node: n, score, snippet: "" });
   }
   scored.sort((a, b) => b.score - a.score);
-  const top = scored.slice(0, 8);
-  for (const hit of top) {
-    const page = queryPage(state, hit.node.id);
+  const top = [];
+  for (const hit of scored) {
+    if (top.length === 8) break;
+    const page = nodePage(state, hit.node);
+    if (!page && readableOnly) continue;
     const body = page?.body || "";
     for (const t of terms) {
       if (body.toLowerCase().includes(t)) hit.score += 2;
     }
     hit.snippet = excerpt(body, terms);
+    top.push(hit);
   }
   top.sort((a, b) => b.score - a.score);
   return top.slice(0, 6).map((h) => ({
@@ -67,14 +74,9 @@ export function searchAtlas(state, query) {
 // Native chat reads only graph pages, rechecked by the evidence guard on load.
 export function readChatPage(state, id) {
   const node = state.graph?.nodes?.find((item) => item.id === id);
-  const page = node ? queryPage(state, node.id) : null;
+  const page = nodePage(state, node);
   if (!page) return null;
-  const bytes = Buffer.from(page.body || "", "utf8");
-  const truncated = bytes.length > MAX_CHAT_PAGE_BYTES;
-  const body = truncated
-    ? bytes.subarray(0, MAX_CHAT_PAGE_BYTES).toString("utf8").replace(/\uFFFD$/, "")
-    : bytes.toString("utf8");
-  return { id: node.id, title: page.title, kind: page.kind, path: node.path, body, truncated };
+  return { id: node.id, title: page.title, kind: page.kind, path: node.path, body: page.body, truncated: page.truncated };
 }
 
 function chatStores(state) {
@@ -144,7 +146,7 @@ export function answerQuery(state, query) {
     };
   }
   const lead = hits[0];
-  const page = queryPage(state, lead.id);
+  const page = nodePage(state, state.graph.nodes.find((node) => node.id === lead.id));
   const leadText = firstSentence(page?.body || lead.snippet) || lead.path;
   const text = [
     `**${lead.title}** — ${leadText}`,

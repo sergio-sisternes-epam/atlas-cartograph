@@ -15,8 +15,9 @@
   opened without blocking, so named pipes are rejected, and each opened file
   is rechecked against its mounted store. Native chat reads mounted pages
   only through new session-bound `search_atlas` and `read_page` canvas
-  actions that apply the same guard, never through Atlas recall, page
-  opening, direct file reads or `atlas evidence`.
+  actions that apply the same guard to each node's exact file and read at
+  most 64 KiB of body, never through Atlas recall, page opening, direct file
+  reads or `atlas evidence`.
   Restricted captures are therefore read only through `atlas evidence`, which
   verifies receipts and store access.
 

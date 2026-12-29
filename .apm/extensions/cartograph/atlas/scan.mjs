@@ -17,7 +17,7 @@ import {
   sourcesOf,
   stripMarkdownCode,
 } from "./parse.mjs";
-import { isHiddenStorePath, isRawEvidencePage, isRawEvidencePath, readStoreFile } from "./evidence.mjs";
+import { isHiddenStorePath, isRawEvidencePage, isRawEvidencePath, readStoreFile, readStoreText } from "./evidence.mjs";
 import { countKinds, linkGraph, withDegrees } from "./link.mjs";
 import { combineAtlases, mergeGraphs } from "./merge.mjs";
 import { pageIdentity } from "./identity.mjs";
@@ -292,40 +292,32 @@ function matchesAtlas(store, atlas) {
   return atlas === null || atlas === (store.atlasId || store.label);
 }
 
-function pageFromStore(store, id) {
-  const canonicalRoot = realpathSync(store.root);
-  const candidates = [
-    resolve(store.root, `${id}.md`),
-    resolve(store.root, id),
-    ...(!id.includes("/") ? ["experiences", "decisions", "work", "knowledge", "raw/experiences"]
-      .map((dir) => resolve(store.root, dir, `${id}.md`)) : []),
-  ];
-  let file;
-  let target;
-  for (const candidate of candidates) {
-    if (!isPathWithin(store.root, candidate) || isHiddenStorePath(store.root, candidate) ||
-      isRawEvidencePath(candidate)) return null;
-    try {
-      target = confinedPath(canonicalRoot, candidate);
-      if (!target || isHiddenStorePath(canonicalRoot, target) || isRawEvidencePath(target)) return null;
-      if (statSync(target).isFile()) {
-        file = candidate;
-        break;
-      }
-    } catch (error) {
-      if (error.code === "ELOOP") return null;
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
-    }
+const EXCLUDED = Symbol("excluded");
+
+// The canonical target of a page candidate, EXCLUDED, or null when missing.
+function locatePage(store, canonicalRoot, candidate) {
+  if (!isPathWithin(store.root, candidate) || isHiddenStorePath(store.root, candidate) ||
+    isRawEvidencePath(candidate)) return EXCLUDED;
+  try {
+    const target = confinedPath(canonicalRoot, candidate);
+    if (!target || isHiddenStorePath(canonicalRoot, target) || isRawEvidencePath(target)) return EXCLUDED;
+    return statSync(target).isFile() ? target : null;
+  } catch (error) {
+    if (error.code === "ELOOP") return EXCLUDED;
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+    return null;
   }
-  if (!file) return null;
+}
+
+function readPage(store, canonicalRoot, file, target, maxBodyBytes) {
   const rel = relative(store.root, file).replace(/\\/g, "/");
-  const text = readStoreFile(target, canonicalRoot, { header: true });
-  if (text === null) return null;
-  const { meta, body } = parseFrontmatter(text);
+  const read = readStoreText(target, canonicalRoot, { header: true, maxBytes: maxBodyBytes });
+  if (read === null) return null;
+  const { meta, body } = parseFrontmatter(read.text);
   if (isRawEvidencePage(meta)) return null;
   const type = typeof meta.type === "string" && meta.type ? meta.type : "";
   const kind = kindFor(rel, type, store.format);
-  return {
+  const page = {
     id: pageSlug(rel),
     path: rel,
     title: displayTitle(meta, rel),
@@ -338,6 +330,42 @@ function pageFromStore(store, id) {
     relatesTo: relatesToOf(meta),
     body: body.trim(),
   };
+  if (maxBodyBytes === undefined) return page;
+  const bytes = Buffer.from(page.body, "utf8");
+  const truncated = !read.complete || bytes.length > maxBodyBytes;
+  if (truncated) page.body = bytes.subarray(0, maxBodyBytes).toString("utf8").replace(/\uFFFD$/, "");
+  return { ...page, truncated };
+}
+
+function pageFromStore(store, id) {
+  const canonicalRoot = realpathSync(store.root);
+  const candidates = [
+    resolve(store.root, `${id}.md`),
+    resolve(store.root, id),
+    ...(!id.includes("/") ? ["experiences", "decisions", "work", "knowledge", "raw/experiences"]
+      .map((dir) => resolve(store.root, dir, `${id}.md`)) : []),
+  ];
+  for (const candidate of candidates) {
+    const target = locatePage(store, canonicalRoot, candidate);
+    if (target === EXCLUDED) return null;
+    if (target) return readPage(store, canonicalRoot, candidate, target);
+  }
+  return null;
+}
+
+// Loads exactly a graph node's own file from its mounted store, without the
+// id fallbacks that could resolve a sibling such as notes.md for notes.md.md.
+export function loadNodePage(roots, node, cwd, { maxBodyBytes } = {}) {
+  if (typeof node?.path !== "string" || typeof node.storeRoot !== "string") return null;
+  for (const root of (roots || []).filter(Boolean)) {
+    const store = inspectRoot(root, cwd);
+    if (!store.available || store.root !== node.storeRoot) continue;
+    const canonicalRoot = realpathSync(store.root);
+    const file = resolve(store.root, node.path);
+    const target = locatePage(store, canonicalRoot, file);
+    return target && target !== EXCLUDED ? readPage(store, canonicalRoot, file, target, maxBodyBytes) : null;
+  }
+  return null;
 }
 
 export function loadPage(rawRoot, nodeId, cwd) {

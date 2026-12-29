@@ -158,8 +158,10 @@ function openedInStore(path, fd, opened, canonicalRoot) {
 // fstat rejects it; regular-file reads are unaffected.
 const OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 
-// Returns the file text, or null when it is (or may be) excluded evidence.
-export function readStoreFile(path, canonicalRoot, { header = false } = {}) {
+// Returns { text, complete }, or null when the file is (or may be) excluded
+// evidence. With maxBytes, reading stops once more than maxBytes follow the
+// point where the header was classified, so any header is always complete.
+export function readStoreText(path, canonicalRoot, { header = false, maxBytes = Infinity } = {}) {
   const fd = openSync(path, OPEN_FLAGS);
   try {
     const st = fstatSync(fd, { bigint: true });
@@ -167,17 +169,25 @@ export function readStoreFile(path, canonicalRoot, { header = false } = {}) {
     const chunks = [];
     let size = 0;
     let evidence = header ? undefined : false;
+    let limit = header ? Infinity : maxBytes;
     for (;;) {
       const chunk = Buffer.allocUnsafe(READ_CHUNK);
       const read = readSync(fd, chunk, 0, READ_CHUNK, size);
       if (read) chunks.push(chunk.subarray(0, read));
       size += read;
-      evidence ??= rawHeader(Buffer.concat(chunks, size), read === 0);
-      if (evidence === true) return null;
-      if (!read) break;
+      if (evidence === undefined) {
+        evidence = rawHeader(Buffer.concat(chunks, size), read === 0);
+        if (evidence === true) return null;
+        if (evidence === false) limit = size + maxBytes;
+      }
+      if (!read || size > limit) return { text: Buffer.concat(chunks, size).toString("utf8"), complete: !read };
     }
-    return Buffer.concat(chunks, size).toString("utf8");
   } finally {
     closeSync(fd);
   }
+}
+
+// Returns the whole file text, or null when it is (or may be) excluded evidence.
+export function readStoreFile(path, canonicalRoot, { header = false } = {}) {
+  return readStoreText(path, canonicalRoot, { header })?.text ?? null;
 }

@@ -35,7 +35,7 @@ export function readSchemaCatalog(root) {
         diagnostic(source, "invalid-file", "Schema metadata must be a regular JSON file of at most 1 MiB.");
         return null;
       }
-      const text = readStoreFile(target, canonicalRoot);
+      const text = readStoreFile(target, canonicalRoot, { header: true });
       if (text === null) return excluded(source);
       const data = JSON.parse(text);
       if (!object(data)) {
