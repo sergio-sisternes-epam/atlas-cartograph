@@ -9,7 +9,8 @@ export const MAX_SEARCH_READS = 16;
 // cannot stall the canvas. Reuse one loader per request to share mount metadata.
 function pageLoader(state) {
   const roots = state.roots?.length ? state.roots : state.root ? [state.root] : [];
-  return nodePageLoader(roots, state.cwd, { maxBodyBytes: MAX_CHAT_PAGE_BYTES });
+  const stores = state.graph?.stores?.length ? state.graph.stores : [state.graph?.store];
+  return nodePageLoader(roots, state.cwd, { maxBodyBytes: MAX_CHAT_PAGE_BYTES, stores });
 }
 
 function tokens(q) {

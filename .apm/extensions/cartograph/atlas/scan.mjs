@@ -185,10 +185,9 @@ export function inspectRoot(rawRoot, cwd, { strict = false, fallbackStore, label
   };
 }
 
-function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = false, catalog) {
+function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = false, catalog, canonicalRoot) {
   const nodes = [];
   const types = schemaTypes(catalog);
-  const canonicalRoot = realpathSync(storeRoot);
   for (const file of files) {
     const rel = (isAbsolute(file) ? relative(storeRoot, file) : file).replace(/\\/g, "/");
     let text = "";
@@ -272,12 +271,15 @@ export function loadGraph(rawRoot, opts, cwd) {
   const limit = Math.max(1, Math.min(200, opts?.limit ?? STREAM_BATCH));
   const { files, complete: listedAll } = ensureListed(store.root, opts?.strict);
   const slice = files.slice(offset, offset + limit);
-  const nodes = parseFiles(store.root, slice, store.format, store.atlasId, store.label, opts?.strict, store.schemaCatalog);
+  // Recorded so later page reads can reject a mount retargeted since the scan.
+  const canonicalRoot = realpathSync(store.root);
+  const nodes = parseFiles(store.root, slice, store.format, store.atlasId, store.label, opts?.strict,
+    store.schemaCatalog, canonicalRoot);
   const edges = linkGraph(nodes);
   const next = offset + slice.length;
   const hasMore = next < files.length || !listedAll;
   return {
-    store: { ...store, ...countKinds(nodes), pages: files.length },
+    store: { ...store, ...countKinds(nodes), pages: files.length, canonicalRoot },
     ...graphSchemas([store]),
     nodes: withDegrees(nodes, edges),
     edges,
@@ -311,7 +313,13 @@ function locatePage(store, canonicalRoot, candidate) {
 
 function readPage(store, canonicalRoot, file, target, maxBodyBytes) {
   const rel = relative(store.root, file).replace(/\\/g, "/");
-  const read = readStoreText(target, canonicalRoot, { header: true, maxBytes: maxBodyBytes });
+  let read;
+  try {
+    read = readStoreText(target, canonicalRoot, { header: true, maxBytes: maxBodyBytes });
+  } catch (error) {
+    if (error.code === "ECHANGED") return null;
+    throw error;
+  }
   if (read === null) return null;
   const { meta, body } = parseFrontmatter(read.text);
   if (isRawEvidencePage(meta)) return null;
@@ -355,14 +363,17 @@ function pageFromStore(store, id) {
 
 // Returns a loader for graph nodes' exact files from their mounted stores,
 // without the id fallbacks that could resolve notes.md for notes.md.md. Each
-// mount is inspected at most once per loader, so one search reuses metadata.
-export function nodePageLoader(roots, cwd, { maxBodyBytes } = {}) {
+// mount is inspected at most once per loader, so one search reuses metadata,
+// and must still resolve to the directory the graph scanned (`stores`).
+export function nodePageLoader(roots, cwd, { maxBodyBytes, stores = [] } = {}) {
   const mounts = new Map();
   const mounted = new Set((roots || []).filter(Boolean).map((root) => sanitizeRoot(root, cwd)));
   function mount(root) {
     if (!mounts.has(root)) {
+      const scanned = stores.find((store) => store?.root === root)?.canonicalRoot;
       const store = inspectRoot(root, cwd);
-      mounts.set(root, store.available ? { store, canonicalRoot: realpathSync(store.root) } : null);
+      const canonicalRoot = store.available ? realpathSync(store.root) : null;
+      mounts.set(root, scanned && canonicalRoot === scanned ? { store, canonicalRoot } : null);
     }
     return mounts.get(root);
   }

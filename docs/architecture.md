@@ -102,7 +102,8 @@ which accept calls from the canvas's own session and reuse the graph's raw
 evidence guard. Both load each graph node's exact file, rechecked on load, and
 read at most 64 KiB of body; `search_atlas` omits pages that can no longer be
 read, trying at most 16 pages and inspecting each mount once per search, and
-`read_page` accepts only graph node ids. Atlas recall is not used,
+`read_page` accepts only graph node ids. Each store records the directory its
+mount resolved to when scanned, and chat reads fail if it now resolves elsewhere. Atlas recall is not used,
 because it does not skip nested hidden paths or every hard-linked file.
 
 The agent calls `update_chat` with `status: working` when it begins and at

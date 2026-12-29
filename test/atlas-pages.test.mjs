@@ -19,7 +19,7 @@ import {
   loadPageFromRoots,
 } from "../.apm/extensions/cartograph/atlas/scan.mjs";
 import { readSchemaCatalog } from "../.apm/extensions/cartograph/atlas/schema.mjs";
-import { readStoreFile } from "../.apm/extensions/cartograph/atlas/evidence.mjs";
+import { readStoreFile, readStoreText } from "../.apm/extensions/cartograph/atlas/evidence.mjs";
 
 function workspace(t) {
   const cwd = realpathSync(mkdtempSync(resolve("test/.atlas-pages-")));
@@ -466,6 +466,52 @@ test("files unlinked while open are rejected despite their descriptor path", { s
   }
 });
 
+test("byte-order marks inside a header fail closed, unlike a file-level mark", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const canonicalRoot = realpathSync(root);
+  // PyYAML skips the mark and reads { title: Marked, type: raw }.
+  writeFileSync(join(root, "marked.md"), "---\n\uFEFF  title: Marked\n  type: raw\n---\nPRIVATE capture.\n");
+  writeFileSync(join(root, "file-mark.md"), "\uFEFF---\ntitle: File mark\n---\nVisible.\n");
+  assert.equal(readStoreFile(join(root, "marked.md"), canonicalRoot, { header: true }), null);
+  assert.match(readStoreFile(join(root, "file-mark.md"), canonicalRoot, { header: true }), /Visible\./);
+});
+
+test("files rewritten during a read are reread and fail when they keep changing", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const canonicalRoot = realpathSync(root);
+  const file = join(root, "page.md");
+  const original = { readSync: fs.readSync, fstatSync: fs.fstatSync };
+  t.after(() => {
+    Object.assign(fs, original);
+    syncBuiltinESMExports();
+  });
+  const second = "---\ntitle: Safe\n---\nSecond, longer version.\n";
+  writeFileSync(file, "---\ntitle: Safe\n---\nFirst.\n");
+  let rewrite = second;
+  fs.readSync = (...args) => {
+    const read = original.readSync(...args);
+    if (rewrite) writeFileSync(file, rewrite);
+    rewrite = null;
+    return read;
+  };
+  syncBuiltinESMExports();
+  assert.deepEqual(readStoreText(file, canonicalRoot, { header: true }), { text: second, complete: true });
+  // Every descriptor check sees a new, differently sized version.
+  let version = 0;
+  Object.assign(fs, original, {
+    fstatSync: (...args) => {
+      writeFileSync(file, `---\ntitle: Safe\n---\n${"x".repeat(++version)}\n`);
+      return original.fstatSync(...args);
+    },
+  });
+  syncBuiltinESMExports();
+  assert.throws(() => readStoreText(file, canonicalRoot, { header: true }), { code: "ECHANGED" });
+  assert.equal(loadPage(root, "page", cwd), null);
+  assert.throws(() => loadFullGraph(root, cwd, { strict: true }), { code: "ECHANGED" });
+});
+
 test("schema reads stop at raw headers on ordinary-named files", (t) => {
   const cwd = workspace(t);
   const root = store(cwd, "one");
@@ -612,6 +658,24 @@ test("chat reads each node's exact file and only enough bytes for capped replies
   assert.equal(huge.truncated, true);
   assert.equal(Buffer.byteLength(huge.body), MAX_CHAT_PAGE_BYTES);
   assert.ok(bytes < 4 * MAX_CHAT_PAGE_BYTES, `read ${bytes} bytes`);
+});
+
+test("chat reads reject a mount retargeted since the scan", (t) => {
+  const cwd = workspace(t);
+  const first = store(cwd, "first");
+  const second = store(cwd, "second");
+  page(first, "work/beacon.md", "Beacon", "First store body.");
+  page(second, "work/beacon.md", "Beacon", "Second store body.");
+  const mount = join(cwd, "mount");
+  symlinkSync(first, mount, "dir");
+  const graph = loadFullGraph(mount, cwd);
+  const state = { root: mount, cwd, graph };
+  const id = graph.nodes.find((node) => node.title === "Beacon").id;
+  assert.equal(readChatPage(state, id).body, "First store body.");
+  rmSync(mount);
+  symlinkSync(second, mount, "dir");
+  assert.equal(readChatPage(state, id), null);
+  assert.deepEqual(searchAtlas(state, "beacon", { readableOnly: true }), []);
 });
 
 test("native search caps stale read attempts and inspects each mount once", (t) => {

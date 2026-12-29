@@ -10,14 +10,15 @@
   page loads skip `*.raw.md` envelopes, `*.raw.blob` payloads and symlinks to
   them. They also skip hidden store paths such as `.atlas/receipts/` and every
   hard-linked file, and drop pages whose bounded header Atlas could read as
-  `type: raw`. Unterminated, oversized, invalid UTF-8, control-character or
-  otherwise unclassifiable headers fail closed. Page and schema files are
-  opened without blocking, so named pipes are rejected, and each opened file
-  is rechecked against its mounted store. Native chat reads mounted pages
+  `type: raw`. Unterminated, oversized, invalid UTF-8, control-character,
+  byte-order-mark or otherwise unclassifiable headers fail closed. Page and
+  schema files are opened without blocking, so named pipes are rejected, each
+  opened file is rechecked against its mounted store, and files that keep
+  changing while read are rejected. Native chat reads mounted pages
   only through new session-bound `search_atlas` and `read_page` canvas
-  actions that apply the same guard to each node's exact file and read at
-  most 64 KiB of body, never through Atlas recall, page opening, direct file
-  reads or `atlas evidence`.
+  actions that apply the same guard to each node's exact file in the mount
+  that was scanned and read at most 64 KiB of body, never through Atlas
+  recall, page opening, direct file reads or `atlas evidence`.
   Restricted captures are therefore read only through `atlas evidence`, which
   verifies receipts and store access.
 

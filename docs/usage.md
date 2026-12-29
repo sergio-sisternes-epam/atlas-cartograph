@@ -47,9 +47,11 @@ payloads and symlinks to them. They also skip hidden store paths such as
 `.atlas/receipts/` and `.git/`, even through symlinks, and every hard-linked
 file, because its other names cannot be verified. Pages whose header Atlas
 could read as `type: raw` are skipped too, as are pages whose header is
-unterminated, oversized, invalid UTF-8, contains control characters or is
-otherwise unclassifiable. Files are opened without blocking, so named pipes
-are rejected, and each opened file is rechecked against its mounted store.
+unterminated, oversized, invalid UTF-8, contains control characters or
+byte-order marks, or is otherwise unclassifiable. Files are opened without
+blocking, so named pipes are rejected, and each opened file is rechecked
+against its mounted store. A file rewritten during a read is reread; one that
+keeps changing is skipped, and live rescans keep the last valid graph.
 Schema metadata follows the same rules. Read captures with
 `atlas evidence`, which verifies receipts and store access.
 

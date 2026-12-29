@@ -10,9 +10,12 @@ import { isPathWithin } from "../paths.mjs";
 const HEADER_LIMIT = 1_000_000;
 const READ_CHUNK = 64 * 1024;
 const PLAIN_KEY = /^[\p{L}\p{N}_][^"'\\#{}[\]&*!|>%@`,?]*$/u;
-// C0/C1 controls (other than tab, CR and LF) and Unicode line separators can
-// split or disguise keys differently in Atlas's Python readers.
-const UNSAFE_HEADER_CHARS = /[\x00-\x08\v\f\x0e-\x1f\x7f-\x9f\u2028\u2029]/;
+// C0/C1 controls (other than tab, CR and LF), Unicode line separators and
+// byte-order marks inside the header can split, group or disguise keys
+// differently in Atlas's Python readers. The optional file-level mark before
+// the opening delimiter is handled separately.
+const UNSAFE_HEADER_CHARS = /[\x00-\x08\v\f\x0e-\x1f\x7f-\x9f\u2028\u2029\uFEFF]/;
+const READ_ATTEMPTS = 3;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function isRawEvidencePath(...paths) {
@@ -158,30 +161,49 @@ function openedInStore(path, fd, opened, canonicalRoot) {
 // fstat rejects it; regular-file reads are unaffected.
 const OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
 
+function readVersion(fd, header, maxBytes) {
+  const chunks = [];
+  let size = 0;
+  let evidence = header ? undefined : false;
+  let limit = header ? Infinity : maxBytes;
+  for (;;) {
+    const chunk = Buffer.allocUnsafe(READ_CHUNK);
+    const read = readSync(fd, chunk, 0, READ_CHUNK, size);
+    if (read) chunks.push(chunk.subarray(0, read));
+    size += read;
+    if (evidence === undefined) {
+      evidence = rawHeader(Buffer.concat(chunks, size), read === 0);
+      if (evidence === true) return null;
+      if (evidence === false) limit = size + maxBytes;
+    }
+    if (!read || size > limit) return { bytes: Buffer.concat(chunks, size), complete: !read };
+  }
+}
+
+const sameVersion = (a, b) => a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+
 // Returns { text, complete }, or null when the file is (or may be) excluded
 // evidence. With maxBytes, reading stops once more than maxBytes follow the
 // point where the header was classified, so any header is always complete.
+// A file rewritten during the read is reread, so the approved header and the
+// returned body come from one version; one that keeps changing throws
+// ECHANGED, which strict scans treat as a failure that keeps the last graph.
 export function readStoreText(path, canonicalRoot, { header = false, maxBytes = Infinity } = {}) {
   const fd = openSync(path, OPEN_FLAGS);
   try {
-    const st = fstatSync(fd, { bigint: true });
-    if (!st.isFile() || st.nlink !== 1n || !openedInStore(path, fd, st, canonicalRoot)) return null;
-    const chunks = [];
-    let size = 0;
-    let evidence = header ? undefined : false;
-    let limit = header ? Infinity : maxBytes;
-    for (;;) {
-      const chunk = Buffer.allocUnsafe(READ_CHUNK);
-      const read = readSync(fd, chunk, 0, READ_CHUNK, size);
-      if (read) chunks.push(chunk.subarray(0, read));
-      size += read;
-      if (evidence === undefined) {
-        evidence = rawHeader(Buffer.concat(chunks, size), read === 0);
-        if (evidence === true) return null;
-        if (evidence === false) limit = size + maxBytes;
+    let before = fstatSync(fd, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n || !openedInStore(path, fd, before, canonicalRoot)) return null;
+    for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
+      const version = readVersion(fd, header, maxBytes);
+      if (version === null) return null;
+      const after = fstatSync(fd, { bigint: true });
+      if (after.nlink !== 1n) return null;
+      if (sameVersion(before, after) && (!version.complete || BigInt(version.bytes.length) === after.size)) {
+        return { text: version.bytes.toString("utf8"), complete: version.complete };
       }
-      if (!read || size > limit) return { text: Buffer.concat(chunks, size).toString("utf8"), complete: !read };
+      before = after;
     }
+    throw Object.assign(new Error("Atlas file kept changing while it was read."), { code: "ECHANGED" });
   } finally {
     closeSync(fd);
   }
