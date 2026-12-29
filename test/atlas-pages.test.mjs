@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { answerQuery, searchAtlas } from "../.apm/extensions/cartograph/atlas/chat.mjs";
+import { answerQuery, CHAT_ACTIVATION_PATH, searchAtlas } from "../.apm/extensions/cartograph/atlas/chat.mjs";
 import { linkGraph } from "../.apm/extensions/cartograph/atlas/link.mjs";
 import { referenceKey } from "../.apm/extensions/cartograph/atlas/resolve.mjs";
 import {
@@ -323,6 +323,70 @@ test("cached graph listings recheck symlink confinement before later batches rea
   const last = loadGraph(root, { offset: first.nextOffset, limit: 1, strict: true }, cwd);
   assert.deepEqual(last.nodes, []);
   assert.equal(last.complete, true);
+});
+
+test("later graph batches skip evidence hard links and receipt aliases created after listing", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  for (const name of ["a", "m", "z"]) page(root, `${name}.md`, name.toUpperCase());
+  const first = loadGraph(root, { offset: 0, limit: 1, strict: true }, cwd);
+  assert.deepEqual(first.nodes.map((node) => node.path), ["a.md"]);
+  writeFileSync(join(root, "fresh.raw.md"), "---\ntitle: Fresh capture\n---\nNew restricted evidence.\n");
+  mkdirSync(join(root, ".atlas/receipts"), { recursive: true });
+  writeFileSync(join(root, ".atlas/receipts/fresh.receipt.json"), '{"artifact_path":"fresh.raw.md"}\n');
+  rmSync(join(root, "m.md"));
+  linkSync(join(root, "fresh.raw.md"), join(root, "m.md"));
+  rmSync(join(root, "z.md"));
+  symlinkSync(join(root, ".atlas/receipts/fresh.receipt.json"), join(root, "z.md"), "file");
+  const rest = loadGraph(root, { offset: first.nextOffset, limit: 200, strict: true }, cwd);
+  assert.deepEqual(rest.nodes, []);
+  assert.equal(rest.complete, true);
+});
+
+test("hard links into another mounted store's evidence stay out of combined graphs and previews", (t) => {
+  const cwd = workspace(t);
+  const one = store(cwd, "one");
+  const two = store(cwd, "two");
+  page(one, "index.md", "One");
+  page(two, "index.md", "Two");
+  writeFileSync(join(two, "capture.raw.md"), "---\ntitle: Capture\n---\nCross-store evidence.\n");
+  linkSync(join(two, "capture.raw.md"), join(one, "borrowed.md"));
+  const graph = loadCombinedGraphs([one, two], cwd, { strict: true });
+  assert.deepEqual(graph.nodes.map((node) => `${node.atlasId}:${node.path}`).sort(), ["one:index.md", "two:index.md"]);
+  assert.equal(loadPageFromRoots([one, two], "one::borrowed", cwd), null);
+  assert.equal(loadPageFromRoots([two, one], "borrowed", cwd), null);
+  assert.equal(loadPage(one, "borrowed", cwd), null);
+});
+
+test("raw header checks use original bytes, exact delimiters and Atlas line endings", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const pages = {
+    oversized: `---\ntitle: Large\n# ${"x".repeat(1_000_000)}\n---\nHidden.\n`,
+    "oversized-crlf": `---\r\ntitle: Large\r\n${"#a\r\n".repeat(300_000)}---\r\nHidden: over the limit before CRLF normalisation.\r\n`,
+    "longer-close": "---\ntitle: Ruled\n-----\nHidden: no exact closing delimiter.\n",
+    "vertical-tab": "---\ntitle: Notes\vtype: raw\n---\nHidden.\n",
+    "next-line": "---\ntitle: Notes\u0085type: raw\n---\nHidden.\n",
+    crlf: "---\r\ntitle: Windows\r\ntype: raw\r\n---\r\nHidden.\r\n",
+    "crlf-ordinary": "---\r\ntitle: Windows\r\ntype: memory\r\n---\r\nShown.\r\n",
+    "longer-open": "-----\nA long rule, then *emphasis* in ordinary Markdown.\n",
+    "large-body": `---\ntitle: Large body\n---\n${"Shown. ".repeat(200_000)}\n`,
+  };
+  for (const [name, text] of Object.entries(pages)) writeFileSync(join(root, `${name}.md`), text);
+  const visible = ["crlf-ordinary.md", "large-body.md", "longer-open.md"];
+  assert.deepEqual(loadFullGraph(root, cwd, { strict: true }).nodes.map((node) => node.path).sort(), visible);
+  for (const name of Object.keys(pages)) {
+    assert.equal(loadPage(root, name, cwd) !== null, visible.includes(`${name}.md`), name);
+  }
+});
+
+test("native chat activation answers only from Atlas query results and never runs atlas evidence", () => {
+  const activation = readFileSync(CHAT_ACTIVATION_PATH, "utf8").replace(/\s+/g, " ");
+  assert.match(activation, /Use only content returned by the Atlas skill's query path/);
+  assert.match(activation, /do not open pages or other files directly/);
+  assert.match(activation, /do not run `atlas evidence` or quote its output here/);
+  assert.match(activation, /tell the user to run `atlas evidence` themselves/);
+  assert.doesNotMatch(activation, /read the relevant Markdown pages it returns|quote captures only through/);
 });
 
 test("schema symlinks cannot read metadata outside the mounted root", (t) => {
