@@ -48,8 +48,9 @@ payloads and symlinks to them. They also skip hidden store paths such as
 file, because its other names cannot be verified. Pages whose header Atlas
 could read as `type: raw` are skipped too, as are pages whose header is
 unterminated, oversized, invalid UTF-8, contains control characters or is
-otherwise unclassifiable. Each opened file is rechecked against its mounted
-store, and schema metadata follows the same rules. Read captures with
+otherwise unclassifiable. Files are opened without blocking, so named pipes
+are rejected, and each opened file is rechecked against its mounted store.
+Schema metadata follows the same rules. Read captures with
 `atlas evidence`, which verifies receipts and store access.
 
 Automatic discovery recognizes `SCHEMA.json`, `SCHEMA.md`, or `index.md` and
@@ -231,6 +232,9 @@ agent to answer only from store-scoped `atlas recall run` output for each
 mounted root (no page opening, direct file reads, raw evidence or
 `atlas evidence` quotes), cite sources, and
 send the answer back to this drawer with the `update_chat` canvas action.
+It prefers the bundled Atlas skill launcher over `atlas` on the PATH and
+searches only with a launcher that reports Atlas 0.15.0 or later; otherwise
+it skips mounted retrieval and says the mounted Atlases could not be searched.
 
 **Waiting for Copilot…** means the request is queued. Once the agent starts,
 short stage labels such as **Searching the Atlas**, **Reading pages**, and

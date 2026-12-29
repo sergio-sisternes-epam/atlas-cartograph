@@ -11,10 +11,12 @@
   them. They also skip hidden store paths such as `.atlas/receipts/` and every
   hard-linked file, and drop pages whose bounded header Atlas could read as
   `type: raw`. Unterminated, oversized, invalid UTF-8, control-character or
-  otherwise unclassifiable headers fail closed. Each opened page or schema
-  file is rechecked against its mounted store. Native chat answers only from
-  store-scoped `atlas recall run` output and never opens pages, reads files
-  directly or quotes `atlas evidence`.
+  otherwise unclassifiable headers fail closed. Page and schema files are
+  opened without blocking, so named pipes are rejected, and each opened file
+  is rechecked against its mounted store. Native chat answers only from
+  store-scoped `atlas recall run` output, preferring the bundled Atlas skill
+  launcher and using a launcher only when it reports Atlas 0.15.0 or later,
+  and never opens pages, reads files directly or quotes `atlas evidence`.
   Restricted captures are therefore read only through `atlas evidence`, which
   verifies receipts and store access.
 

@@ -42,18 +42,21 @@ delivery rules. Do not echo the card into the answer.
    once per mounted root, scoped to that store alone:
 
    ```text
-   atlas recall run <question> --root <root> --scope store --json
+   <launcher> recall run <question> --root <root> --scope store --json
    ```
 
+   Prefer the installed Atlas skill's bundled launcher,
+   `python3 <atlas-skill>/scripts/atlas.py`; use `atlas` on the PATH only
+   when the bundled launcher is unavailable. Before any recall, run
+   `<launcher> --version` and use that launcher only if it reports Atlas
+   0.15.0 or later, since earlier releases can return raw evidence.
    `<question>` and `<root>` are each one literal argument: quote them for
-   the shell and never let their text become shell syntax. If `atlas` is not
-   on the PATH, run the installed Atlas skill's bundled launcher,
-   `python3 <atlas-skill>/scripts/atlas.py`, with the same arguments.
+   the shell and never let their text become shell syntax.
    Skip the recall workflow's page-opening and receipt steps; do not open
    pages or other files directly, and never invent bodies. Say when
-   the returned content is insufficient. If neither launcher is available,
-   answer from session knowledge and say the mounted Atlases could not be
-   searched. Never read Atlas raw evidence (`*.raw.md`, `*.raw.blob`,
+   the returned content is insufficient. If no launcher reports Atlas 0.15.0
+   or later, skip mounted retrieval: answer from session knowledge and say
+   the mounted Atlases could not be searched. Never read Atlas raw evidence (`*.raw.md`, `*.raw.blob`,
    `type: raw` pages or `.atlas/receipts/`), and do not run `atlas evidence`
    or quote its output here; when a capture matters, tell the user to run
    `atlas evidence` themselves. Preserve Atlas

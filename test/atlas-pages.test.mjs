@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -389,9 +390,11 @@ test("native chat activation answers only from Atlas query results and never run
   assert.match(activation, /do not open pages or other files directly/);
   assert.match(activation, /do not run `atlas evidence` or quote its output here/);
   assert.match(activation, /tell the user to run `atlas evidence` themselves/);
-  assert.match(activation, /atlas recall run <question> --root <root> --scope store --json/);
+  assert.match(activation, /<launcher> recall run <question> --root <root> --scope store --json/);
   assert.match(activation, /each one literal argument/);
-  assert.match(activation, /python3 <atlas-skill>\/scripts\/atlas\.py`, with the same arguments/);
+  assert.match(activation, /Prefer the installed Atlas skill's bundled launcher, `python3 <atlas-skill>\/scripts\/atlas\.py`/);
+  assert.match(activation, /run `<launcher> --version` and use that launcher only if it reports Atlas 0\.15\.0 or later/);
+  assert.match(activation, /If no launcher reports Atlas 0\.15\.0 or later, skip mounted retrieval/);
   assert.match(activation, /Skip the recall workflow's page-opening and receipt steps/);
   assert.doesNotMatch(activation, /read the relevant Markdown pages it returns|quote captures only through/);
 });
@@ -424,6 +427,18 @@ test("opened files are rechecked against the store and evidence rules before rea
   for (const name of ["swapped.md", "receipt.md", "payload.md"]) {
     assert.equal(readStoreFile(join(root, name), canonicalRoot), null, name);
   }
+});
+
+test("a page swapped for a named pipe is rejected without blocking", { skip: process.platform === "win32" }, (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  assert.equal(spawnSync("mkfifo", [join(root, "pipe.md")]).status, 0);
+  const evidence = new URL("../.apm/extensions/cartograph/atlas/evidence.mjs", import.meta.url).href;
+  const script = `const { readStoreFile } = await import(${JSON.stringify(evidence)});
+    console.log(JSON.stringify(readStoreFile(${JSON.stringify(join(root, "pipe.md"))}, ${JSON.stringify(realpathSync(root))})));`;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000 });
+  assert.equal(child.signal, null, "readStoreFile blocked on a FIFO");
+  assert.equal(child.stdout.trim(), "null");
 });
 
 test("schema metadata never reads Atlas evidence, hidden paths or hard links", (t) => {

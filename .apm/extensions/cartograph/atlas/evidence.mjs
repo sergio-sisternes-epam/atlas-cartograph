@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import { relative } from "node:path";
 import { isPathWithin } from "../paths.mjs";
 
@@ -152,9 +152,13 @@ function openedInStore(path, fd, opened, canonicalRoot) {
   return before === after && current.dev === opened.dev && current.ino === opened.ino && allowed(before);
 }
 
+// Nonblocking so a FIFO swapped in for a page cannot stall the server before
+// fstat rejects it; regular-file reads are unaffected.
+const OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
+
 // Returns the file text, or null when it is (or may be) excluded evidence.
 export function readStoreFile(path, canonicalRoot, { header = false } = {}) {
-  const fd = openSync(path, "r");
+  const fd = openSync(path, OPEN_FLAGS);
   try {
     const st = fstatSync(fd, { bigint: true });
     if (!st.isFile() || st.nlink > 1n || !openedInStore(path, fd, st, canonicalRoot)) return null;
