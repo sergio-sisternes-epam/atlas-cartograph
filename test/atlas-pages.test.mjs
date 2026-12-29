@@ -272,7 +272,7 @@ test("Atlas raw evidence stays out of scans and page loads, including aliases an
     quoted: '---\n"type": raw\n---\n', flow: "---\n{type: raw}\n---\n", comment: "---\ntype: RAW # capture\n---\n",
     escaped: '---\ntype: "r\\u0061w"\n---\n', folded: "---\ntype: >-\n  raw\n---\n", lines: "---\rtype: raw\r---\r",
     separator: "---\ntitle: Notes\u2028type: raw\n---\n", open: "---\ntitle: Unterminated\n",
-    control: "---\ntype\x1f: raw\n---\n",
+    control: "---\ntype\x1f: raw\n---\n", multiflow: "---\n{title: Notes,\ntype: raw}\n---\n",
   };
   mkdirSync(join(root, "typed"));
   for (const [name, header] of Object.entries(headers)) writeFileSync(join(root, `typed/${name}.md`), `${header}Hidden.\n`);
@@ -389,7 +389,9 @@ test("native chat activation answers only from Atlas query results and never run
   assert.match(activation, /do not open pages or other files directly/);
   assert.match(activation, /do not run `atlas evidence` or quote its output here/);
   assert.match(activation, /tell the user to run `atlas evidence` themselves/);
-  assert.match(activation, /run `atlas recall run "<question>" --root <root>` for each mounted root/);
+  assert.match(activation, /atlas recall run <question> --root <root> --scope store --json/);
+  assert.match(activation, /each one literal argument/);
+  assert.match(activation, /python3 <atlas-skill>\/scripts\/atlas\.py`, with the same arguments/);
   assert.match(activation, /Skip the recall workflow's page-opening and receipt steps/);
   assert.doesNotMatch(activation, /read the relevant Markdown pages it returns|quote captures only through/);
 });
@@ -442,6 +444,15 @@ test("schema metadata never reads Atlas evidence, hidden paths or hard links", (
   assert.doesNotMatch(JSON.stringify(catalog), /receipt-id|payload-type|linked-type/);
   assert.deepEqual(catalog.diagnostics.map((item) => [item.source, item.code]).sort(), [
     ["SCHEMA.json", "excluded-file"], ["schema.d/linked.json", "excluded-file"], ["schema.d/payload.json", "excluded-file"],
+  ]);
+  rmSync(join(root, "schema.d"), { recursive: true });
+  mkdirSync(join(root, ".atlas/hidden-schemas"));
+  writeFileSync(join(root, ".atlas/hidden-schemas/private-name.json"), leaked("hidden-type"));
+  symlinkSync(join(root, ".atlas/hidden-schemas"), join(root, "schema.d"), "dir");
+  const hidden = readSchemaCatalog(root);
+  assert.doesNotMatch(JSON.stringify(hidden), /private-name|hidden-type/);
+  assert.deepEqual(hidden.diagnostics.map((item) => [item.source, item.code]).sort(), [
+    ["SCHEMA.json", "excluded-file"], ["schema.d", "excluded-file"],
   ]);
 });
 

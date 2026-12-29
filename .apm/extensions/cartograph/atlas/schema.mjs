@@ -74,6 +74,8 @@ export function readSchemaCatalog(root) {
     const directory = realpathSync(join(root, "schema.d"));
     if (!isPathWithin(canonicalRoot, directory)) {
       diagnostic("schema.d", "outside-store", "Schema directory points outside its mounted store.");
+    } else if (isHiddenStorePath(canonicalRoot, directory) || isRawEvidencePath(directory)) {
+      excluded("schema.d");
     } else {
       names = readdirSync(directory).filter((name) =>
         !name.startsWith(".") && name.endsWith(".json") && !name.endsWith(".receipt.json")).sort();

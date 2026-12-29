@@ -227,9 +227,9 @@ only a compact `cartograph-chat` activation card: the bundled activation path,
 your question, open Atlas identities/roots, selection, query and request routing.
 No page bodies or repeated answering instructions are included.
 The bundled `atlas/cartograph-chat.md` activation directs the
-agent to answer only from `atlas recall run` output for the mounted roots (no
-page opening, direct file reads, raw evidence or `atlas evidence` quotes), cite
-sources, and
+agent to answer only from store-scoped `atlas recall run` output for each
+mounted root (no page opening, direct file reads, raw evidence or
+`atlas evidence` quotes), cite sources, and
 send the answer back to this drawer with the `update_chat` canvas action.
 
 **Waiting for Copilot…** means the request is queued. Once the agent starts,

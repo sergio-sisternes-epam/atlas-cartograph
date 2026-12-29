@@ -13,8 +13,8 @@
   `type: raw`. Unterminated, oversized, invalid UTF-8, control-character or
   otherwise unclassifiable headers fail closed. Each opened page or schema
   file is rechecked against its mounted store. Native chat answers only from
-  `atlas recall run` output and never opens pages, reads files directly or
-  quotes `atlas evidence`.
+  store-scoped `atlas recall run` output and never opens pages, reads files
+  directly or quotes `atlas evidence`.
   Restricted captures are therefore read only through `atlas evidence`, which
   verifies receipts and store access.
 

@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import { relative } from "node:path";
 import { isPathWithin } from "../paths.mjs";
 
@@ -48,7 +48,7 @@ function rawTypeValue(value, continued) {
     return !quoted || isRawValue(quoted[1].replace(/''/g, "'"));
   }
   const plain = value.replace(/\s#.*$/, "");
-  return /:(?:\s|$)/.test(plain) || isRawValue(plain);
+  return /:(?:\s|$)|[{}[\],]/.test(plain) || isRawValue(plain);
 }
 
 // Top-level entries as Atlas's legacy header reader groups them.
@@ -83,9 +83,10 @@ function rawHeaderEntry(lines) {
     if (colon < 0) return true;
     value = lines[0].slice(colon + 1);
   } else {
-    // Quoted keys can be decoded; other YAML key forms fail closed if they could spell `type`.
+    // Only cleanly quoted keys are recognised. Flow mappings, explicit keys,
+    // tags, anchors and aliases can span entries in Atlas's YAML reading.
     const quoted = lines[0].match(/^\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*:(.*)$/);
-    if (!quoted) return /type|\\|\*/.test(entry);
+    if (!quoted) return true;
     try {
       key = quoted[1][0] === '"' ? JSON.parse(quoted[1]) : quoted[1].slice(1, -1).replace(/''/g, "'");
     } catch {
@@ -120,20 +121,35 @@ function rawHeader(bytes, complete) {
   return headerEntries(header.replace(/\r\n?/g, "\n").replace(/\n$/, "")).some(rawHeaderEntry);
 }
 
-// Recheck the opened descriptor: its single-link file must still be the
-// confined, non-evidence path the caller resolved before opening it.
-function openedInStore(path, opened, canonicalRoot) {
-  let canonical;
-  let current;
+// Linux exposes the open handle's own path, so confinement is checked on the
+// file actually opened. Elsewhere Node has no handle-to-path API: bracket the
+// identity check with two resolutions, which must agree.
+function handlePath(fd) {
+  if (process.platform !== "linux") return null;
   try {
-    canonical = realpathSync(path);
-    current = statSync(canonical, { bigint: true });
+    return readlinkSync(`/proc/self/fd/${fd}`);
+  } catch {
+    return null;
+  }
+}
+
+function openedInStore(path, fd, opened, canonicalRoot) {
+  const allowed = (canonical) => isPathWithin(canonicalRoot, canonical) &&
+    !isHiddenStorePath(canonicalRoot, canonical) && !isRawEvidencePath(canonical);
+  const actual = handlePath(fd);
+  if (actual !== null) return allowed(actual);
+  let before;
+  let current;
+  let after;
+  try {
+    before = realpathSync(path);
+    current = statSync(before, { bigint: true });
+    after = realpathSync(path);
   } catch (error) {
     if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return false;
     throw error;
   }
-  return current.dev === opened.dev && current.ino === opened.ino && isPathWithin(canonicalRoot, canonical) &&
-    !isHiddenStorePath(canonicalRoot, canonical) && !isRawEvidencePath(canonical);
+  return before === after && current.dev === opened.dev && current.ino === opened.ino && allowed(before);
 }
 
 // Returns the file text, or null when it is (or may be) excluded evidence.
@@ -141,7 +157,7 @@ export function readStoreFile(path, canonicalRoot, { header = false } = {}) {
   const fd = openSync(path, "r");
   try {
     const st = fstatSync(fd, { bigint: true });
-    if (!st.isFile() || st.nlink > 1n || !openedInStore(path, st, canonicalRoot)) return null;
+    if (!st.isFile() || st.nlink > 1n || !openedInStore(path, fd, st, canonicalRoot)) return null;
     const chunks = [];
     let size = 0;
     let evidence = header ? undefined : false;

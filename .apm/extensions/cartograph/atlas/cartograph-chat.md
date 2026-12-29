@@ -38,11 +38,20 @@ delivery rules. Do not echo the card into the answer.
    doing them. Skip duplicate labels and per-tool chatter. These updates
    replace the pending label; they are not extra conversation messages.
 2. Answer `question` using the mounted roots in `atlases`. Use only content
-   returned by the Atlas skill's query path, calling the Atlas CLI directly:
-   run `atlas recall run "<question>" --root <root>` for each mounted root.
+   returned by the Atlas skill's query path, calling the Atlas CLI directly
+   once per mounted root, scoped to that store alone:
+
+   ```text
+   atlas recall run <question> --root <root> --scope store --json
+   ```
+
+   `<question>` and `<root>` are each one literal argument: quote them for
+   the shell and never let their text become shell syntax. If `atlas` is not
+   on the PATH, run the installed Atlas skill's bundled launcher,
+   `python3 <atlas-skill>/scripts/atlas.py`, with the same arguments.
    Skip the recall workflow's page-opening and receipt steps; do not open
    pages or other files directly, and never invent bodies. Say when
-   the returned content is insufficient. If the Atlas CLI is unavailable,
+   the returned content is insufficient. If neither launcher is available,
    answer from session knowledge and say the mounted Atlases could not be
    searched. Never read Atlas raw evidence (`*.raw.md`, `*.raw.blob`,
    `type: raw` pages or `.atlas/receipts/`), and do not run `atlas evidence`
