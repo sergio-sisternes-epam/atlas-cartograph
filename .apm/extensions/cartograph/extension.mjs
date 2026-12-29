@@ -15,7 +15,7 @@ import {
   startServer,
 } from "./server.mjs";
 import { isInstalledPath } from "./atlas/catalog.mjs";
-import { askHostSession } from "./atlas/chat.mjs";
+import { askHostSession, readChatPage, searchAtlas } from "./atlas/chat.mjs";
 import { MIN_DURATION_MS, MAX_DURATION_MS } from "./activity/model.mjs";
 import { monitorProviders } from "./activity/providers/index.mjs";
 
@@ -49,6 +49,14 @@ async function resolveCwd(ctx) {
 function requireEntry(instanceId) {
   const entry = instances.get(instanceId);
   if (!entry) throw new CanvasError("not_open", "Cartograph canvas instance is not open.");
+  return entry;
+}
+
+function requireChatEntry(ctx, message) {
+  const entry = requireEntry(ctx.instanceId);
+  if (ctx.sessionId !== entry.chatSessionId || ctx.sessionId !== session.sessionId) {
+    throw new CanvasError("chat_session_mismatch", message);
+  }
   return entry;
 }
 
@@ -99,15 +107,42 @@ const session = await joinSession({
             additionalProperties: false,
           },
           handler: async (ctx) => {
-            const entry = requireEntry(ctx.instanceId);
-            if (ctx.sessionId !== entry.chatSessionId || ctx.sessionId !== session.sessionId) {
-              throw new CanvasError("chat_session_mismatch", "Chat replies must come from the session that opened this canvas.");
-            }
+            const entry = requireChatEntry(ctx, "Chat replies must come from the session that opened this canvas.");
             try {
               return entry.chat.update(ctx.input.requestId, ctx.input);
             } catch (error) {
               throw new CanvasError(error.code ?? "invalid_chat_reply", error.message);
             }
+          },
+        },
+        {
+          name: "search_atlas",
+          description: "Search the open Atlases for a chat answer through Cartograph's raw-evidence guard. Returns up to six matching pages with short excerpts; raw evidence, hidden store paths and hard-linked files are never searched.",
+          inputSchema: {
+            type: "object",
+            properties: { query: { type: "string", minLength: 1, maxLength: 500 } },
+            required: ["query"],
+            additionalProperties: false,
+          },
+          handler: async (ctx) => {
+            const entry = requireChatEntry(ctx, "Atlas chat reads must come from the session that opened this canvas.");
+            return { results: searchAtlas(entry.state, ctx.input.query, { readableOnly: true }) };
+          },
+        },
+        {
+          name: "read_page",
+          description: "Read one open Atlas page by graph node id for a chat answer, rechecked by Cartograph's raw-evidence guard. Bodies over 64 KiB are truncated.",
+          inputSchema: {
+            type: "object",
+            properties: { nodeId: { type: "string", minLength: 1 } },
+            required: ["nodeId"],
+            additionalProperties: false,
+          },
+          handler: async (ctx) => {
+            const entry = requireChatEntry(ctx, "Atlas chat reads must come from the session that opened this canvas.");
+            const page = readChatPage(entry.state, ctx.input.nodeId);
+            if (!page) throw new CanvasError("page_unavailable", "That page is not available in the open Atlases.");
+            return page;
           },
         },
         {

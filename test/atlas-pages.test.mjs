@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { answerQuery, searchAtlas } from "../.apm/extensions/cartograph/atlas/chat.mjs";
+import {
+  answerQuery, CHAT_ACTIVATION_PATH, MAX_CHAT_PAGE_BYTES, MAX_SEARCH_READS, readChatPage, searchAtlas,
+} from "../.apm/extensions/cartograph/atlas/chat.mjs";
 import { linkGraph } from "../.apm/extensions/cartograph/atlas/link.mjs";
 import { referenceKey } from "../.apm/extensions/cartograph/atlas/resolve.mjs";
 import {
@@ -13,6 +18,8 @@ import {
   loadPage,
   loadPageFromRoots,
 } from "../.apm/extensions/cartograph/atlas/scan.mjs";
+import { readSchemaCatalog } from "../.apm/extensions/cartograph/atlas/schema.mjs";
+import { readStoreFile, readStoreText } from "../.apm/extensions/cartograph/atlas/evidence.mjs";
 
 function workspace(t) {
   const cwd = realpathSync(mkdtempSync(resolve("test/.atlas-pages-")));
@@ -247,6 +254,70 @@ test("page reads and scans reject outside symlinks but allow internal aliases an
   }
 });
 
+test("Atlas raw evidence stays out of scans and page loads, including aliases and stale listings", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  page(root, "index.md", "Index");
+  page(root, "notes/memory.md", "Memory", "Ordinary memory content.");
+  page(root, "notes/z.md", "Later page");
+  const envelope = "notes/2026-12-01-meeting-eecabea4.raw.md";
+  const payload = "notes/2026-12-01-archive-d4f3f335.raw.blob";
+  const receipt = ".atlas/receipts/2026/01MAES5KN07ZZRKPGAK0MHMFSC.receipt.json";
+  writeFileSync(join(root, envelope), "---\ntype: raw\ntitle: Admitted raw artifact\n---\nRestricted evidence.\n");
+  writeFileSync(join(root, payload), "Hydrated restricted payload.\n");
+  mkdirSync(join(root, ".atlas/receipts/2026"), { recursive: true });
+  writeFileSync(join(root, receipt), '{"artifact_path":"notes/2026-12-01-meeting-eecabea4.raw.md"}\n');
+  symlinkSync(join(root, envelope), join(root, "notes/alias.md"), "file");
+  symlinkSync(join(root, receipt), join(root, "notes/receipt.md"), "file");
+  symlinkSync(join(root, ".atlas/receipts"), join(root, "receipts"), "dir");
+  linkSync(join(root, envelope), join(root, "notes/copy.md"));
+  linkSync(join(root, payload), join(root, "notes/payload.md"));
+  symlinkSync(join(root, "notes/memory.md"), join(root, "notes/evidence.raw.md"), "file");
+  const headers = {
+    quoted: '---\n"type": raw\n---\n', flow: "---\n{type: raw}\n---\n", comment: "---\ntype: RAW # capture\n---\n",
+    escaped: '---\ntype: "r\\u0061w"\n---\n', folded: "---\ntype: >-\n  raw\n---\n", lines: "---\rtype: raw\r---\r",
+    separator: "---\ntitle: Notes\u2028type: raw\n---\n", open: "---\ntitle: Unterminated\n",
+    control: "---\ntype\x1f: raw\n---\n", multiflow: "---\n{title: Notes,\ntype: raw}\n---\n",
+  };
+  mkdirSync(join(root, "typed"));
+  for (const [name, header] of Object.entries(headers)) writeFileSync(join(root, `typed/${name}.md`), `${header}Hidden.\n`);
+  writeFileSync(join(root, "typed/encoding.md"), Buffer.from("---\ntitle: \xff\n---\nHidden.\n", "latin1"));
+  writeFileSync(join(root, "typed/ordinary.md"), '---\ntitle: "Type: raw notes"\ntype: memory # kept\n---\nShown.\n');
+  writeFileSync(join(root, "typed/rule.md"), "----\nA long Markdown rule opens this page.\n");
+
+  const first = loadGraph(root, { offset: 0, limit: 2, strict: true }, cwd);
+  rmSync(join(root, "notes/z.md"));
+  symlinkSync(join(root, envelope), join(root, "notes/z.md"), "file");
+  const rest = loadGraph(root, { offset: first.nextOffset, limit: 200, strict: true }, cwd);
+  const visible = ["index.md", "notes/memory.md", "typed/ordinary.md", "typed/rule.md"];
+  assert.deepEqual([...first.nodes, ...rest.nodes].map((node) => node.path).sort(), visible);
+  clearListing();
+  assert.deepEqual(loadFullGraph(root, cwd, { strict: true }).nodes.map((node) => node.path).sort(), visible);
+
+  for (const id of [
+    "notes/2026-12-01-meeting-eecabea4.raw", envelope, payload, "notes/2026-12-01-meeting-eecabea4.RAW.MD",
+    receipt, "receipts/2026/01MAES5KN07ZZRKPGAK0MHMFSC.receipt.json", "notes/receipt", "notes/alias",
+    "notes/copy", "notes/payload", "notes/z", "notes/evidence.raw", "typed/encoding",
+    ...Object.keys(headers).map((name) => `typed/${name}`),
+  ]) {
+    assert.equal(loadPage(root, id, cwd), null, id);
+    assert.equal(loadPageFromRoots([root], `one::${id}`, cwd), null, id);
+  }
+  assert.equal(loadPage(root, "notes/memory", cwd)?.body, "Ordinary memory content.");
+  assert.equal(loadPage(root, "typed/ordinary", cwd)?.body, "Shown.");
+});
+
+test("hard-linked pages are never listed or previewed because their other names are unverifiable", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  page(root, "single.md", "Single", "Unlinked page.");
+  page(root, "shared.md", "Shared", "Hard-linked page.");
+  linkSync(join(root, "shared.md"), join(cwd, "elsewhere.md"));
+  assert.deepEqual(loadFullGraph(root, cwd, { strict: true }).nodes.map((node) => node.path), ["single.md"]);
+  assert.equal(loadPage(root, "shared", cwd), null);
+  assert.equal(loadPage(root, "single", cwd)?.body, "Unlinked page.");
+});
+
 test("cached graph listings recheck symlink confinement before later batches read files", (t) => {
   const cwd = workspace(t);
   const root = store(cwd, "one");
@@ -262,6 +333,74 @@ test("cached graph listings recheck symlink confinement before later batches rea
   assert.equal(last.complete, true);
 });
 
+test("later graph batches skip evidence hard links and receipt aliases created after listing", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  for (const name of ["a", "m", "z"]) page(root, `${name}.md`, name.toUpperCase());
+  const first = loadGraph(root, { offset: 0, limit: 1, strict: true }, cwd);
+  assert.deepEqual(first.nodes.map((node) => node.path), ["a.md"]);
+  writeFileSync(join(root, "fresh.raw.md"), "---\ntitle: Fresh capture\n---\nNew restricted evidence.\n");
+  mkdirSync(join(root, ".atlas/receipts"), { recursive: true });
+  writeFileSync(join(root, ".atlas/receipts/fresh.receipt.json"), '{"artifact_path":"fresh.raw.md"}\n');
+  rmSync(join(root, "m.md"));
+  linkSync(join(root, "fresh.raw.md"), join(root, "m.md"));
+  rmSync(join(root, "z.md"));
+  symlinkSync(join(root, ".atlas/receipts/fresh.receipt.json"), join(root, "z.md"), "file");
+  const rest = loadGraph(root, { offset: first.nextOffset, limit: 200, strict: true }, cwd);
+  assert.deepEqual(rest.nodes, []);
+  assert.equal(rest.complete, true);
+});
+
+test("hard links into another mounted store's evidence stay out of combined graphs and previews", (t) => {
+  const cwd = workspace(t);
+  const one = store(cwd, "one");
+  const two = store(cwd, "two");
+  page(one, "index.md", "One");
+  page(two, "index.md", "Two");
+  writeFileSync(join(two, "capture.raw.md"), "---\ntitle: Capture\n---\nCross-store evidence.\n");
+  linkSync(join(two, "capture.raw.md"), join(one, "borrowed.md"));
+  const graph = loadCombinedGraphs([one, two], cwd, { strict: true });
+  assert.deepEqual(graph.nodes.map((node) => `${node.atlasId}:${node.path}`).sort(), ["one:index.md", "two:index.md"]);
+  assert.equal(loadPageFromRoots([one, two], "one::borrowed", cwd), null);
+  assert.equal(loadPageFromRoots([two, one], "borrowed", cwd), null);
+  assert.equal(loadPage(one, "borrowed", cwd), null);
+});
+
+test("raw header checks use original bytes, exact delimiters and Atlas line endings", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const pages = {
+    oversized: `---\ntitle: Large\n# ${"x".repeat(1_000_000)}\n---\nHidden.\n`,
+    "oversized-crlf": `---\r\ntitle: Large\r\n${"#a\r\n".repeat(300_000)}---\r\nHidden: over the limit before CRLF normalisation.\r\n`,
+    "longer-close": "---\ntitle: Ruled\n-----\nHidden: no exact closing delimiter.\n",
+    "vertical-tab": "---\ntitle: Notes\vtype: raw\n---\nHidden.\n",
+    "next-line": "---\ntitle: Notes\u0085type: raw\n---\nHidden.\n",
+    crlf: "---\r\ntitle: Windows\r\ntype: raw\r\n---\r\nHidden.\r\n",
+    "crlf-ordinary": "---\r\ntitle: Windows\r\ntype: memory\r\n---\r\nShown.\r\n",
+    "longer-open": "-----\nA long rule, then *emphasis* in ordinary Markdown.\n",
+    "large-body": `---\ntitle: Large body\n---\n${"Shown. ".repeat(200_000)}\n`,
+  };
+  for (const [name, text] of Object.entries(pages)) writeFileSync(join(root, `${name}.md`), text);
+  const visible = ["crlf-ordinary.md", "large-body.md", "longer-open.md"];
+  assert.deepEqual(loadFullGraph(root, cwd, { strict: true }).nodes.map((node) => node.path).sort(), visible);
+  for (const name of Object.keys(pages)) {
+    assert.equal(loadPage(root, name, cwd) !== null, visible.includes(`${name}.md`), name);
+  }
+});
+
+test("native chat activation answers only from guarded Cartograph reads and never runs atlas evidence", () => {
+  const activation = readFileSync(CHAT_ACTIVATION_PATH, "utf8").replace(/\s+/g, " ");
+  assert.match(activation, /Use only content returned by Cartograph's guarded canvas actions on the SAME `instanceId`/);
+  assert.match(activation, /`search_atlas` with `\{query\}`/);
+  assert.match(activation, /`read_page` with `\{nodeId\}`/);
+  assert.match(activation, /Do not run `atlas recall` or other Atlas commands against the mounted roots/);
+  assert.match(activation, /do not open pages or other files directly/);
+  assert.match(activation, /do not run `atlas evidence` or quote its output here/);
+  assert.match(activation, /tell the user to run `atlas evidence` themselves/);
+  assert.doesNotMatch(activation, /recall run|--scope|scripts\/atlas\.py/);
+  assert.doesNotMatch(activation, /read the relevant Markdown pages it returns|quote captures only through/);
+});
+
 test("schema symlinks cannot read metadata outside the mounted root", (t) => {
   const cwd = workspace(t);
   const root = store(cwd, "one");
@@ -272,6 +411,172 @@ test("schema symlinks cannot read metadata outside the mounted root", (t) => {
   const graph = loadFullGraph(root, cwd, { strict: true });
   assert.notEqual(graph.store.atlasId, "private-id");
   assert.equal(graph.nodes.length, 1);
+});
+
+test("opened files are rechecked against the store and evidence rules before reading", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const canonicalRoot = realpathSync(root);
+  page(root, "index.md", "Index", "Inside.");
+  page(cwd, "outside.md", "Outside", "Never read.");
+  mkdirSync(join(root, ".atlas/receipts"), { recursive: true });
+  writeFileSync(join(root, ".atlas/receipts/r.receipt.json"), "{}\n");
+  symlinkSync(join(cwd, "outside.md"), join(root, "swapped.md"), "file");
+  symlinkSync(join(root, ".atlas/receipts/r.receipt.json"), join(root, "receipt.md"), "file");
+  writeFileSync(join(root, "capture.raw.blob"), "payload\n");
+  symlinkSync(join(root, "capture.raw.blob"), join(root, "payload.md"), "file");
+  assert.match(readStoreFile(join(root, "index.md"), canonicalRoot), /Inside\./);
+  for (const name of ["swapped.md", "receipt.md", "payload.md"]) {
+    assert.equal(readStoreFile(join(root, name), canonicalRoot), null, name);
+  }
+});
+
+test("a page swapped for a named pipe is rejected without blocking", { skip: process.platform === "win32" }, (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  assert.equal(spawnSync("mkfifo", [join(root, "pipe.md")]).status, 0);
+  const evidence = new URL("../.apm/extensions/cartograph/atlas/evidence.mjs", import.meta.url).href;
+  const script = `const { readStoreFile } = await import(${JSON.stringify(evidence)});
+    console.log(JSON.stringify(readStoreFile(${JSON.stringify(join(root, "pipe.md"))}, ${JSON.stringify(realpathSync(root))})));`;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000 });
+  assert.equal(child.signal, null, "readStoreFile blocked on a FIFO");
+  assert.equal(child.stdout.trim(), "null");
+});
+
+test("files unlinked while open are rejected despite their descriptor path", { skip: process.platform !== "linux" }, (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const capture = join(root, "capture.raw.md");
+  const original = { openSync: fs.openSync, fstatSync: fs.fstatSync };
+  t.after(() => {
+    Object.assign(fs, original);
+    syncBuiltinESMExports();
+  });
+  for (const name of ["openSync", "fstatSync"]) {
+    writeFileSync(capture, "PRIVATE capture.\n");
+    Object.assign(fs, original, {
+      [name]: (...args) => {
+        const result = original[name](...args);
+        rmSync(capture);
+        return result;
+      },
+    });
+    syncBuiltinESMExports();
+    assert.equal(readStoreFile(capture, realpathSync(root)), null, name);
+  }
+});
+
+test("byte-order marks inside a header fail closed, unlike a file-level mark", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const canonicalRoot = realpathSync(root);
+  // PyYAML skips the mark and reads { title: Marked, type: raw }.
+  writeFileSync(join(root, "marked.md"), "---\n\uFEFF  title: Marked\n  type: raw\n---\nPRIVATE capture.\n");
+  writeFileSync(join(root, "file-mark.md"), "\uFEFF---\ntitle: File mark\n---\nVisible.\n");
+  assert.equal(readStoreFile(join(root, "marked.md"), canonicalRoot, { header: true }), null);
+  assert.match(readStoreFile(join(root, "file-mark.md"), canonicalRoot, { header: true }), /Visible\./);
+});
+
+test("files rewritten during a read are reread and fail when they keep changing", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const canonicalRoot = realpathSync(root);
+  const file = join(root, "page.md");
+  const original = { readSync: fs.readSync, fstatSync: fs.fstatSync };
+  t.after(() => {
+    Object.assign(fs, original);
+    syncBuiltinESMExports();
+  });
+  const second = "---\ntitle: Safe\n---\nSecond, longer version.\n";
+  writeFileSync(file, "---\ntitle: Safe\n---\nFirst.\n");
+  let rewrite = second;
+  fs.readSync = (...args) => {
+    const read = original.readSync(...args);
+    if (rewrite) writeFileSync(file, rewrite);
+    rewrite = null;
+    return read;
+  };
+  syncBuiltinESMExports();
+  assert.deepEqual(readStoreText(file, canonicalRoot, { header: true }), { text: second, complete: true });
+  // Every descriptor check sees a new, differently sized version.
+  let version = 0;
+  Object.assign(fs, original, {
+    fstatSync: (...args) => {
+      writeFileSync(file, `---\ntitle: Safe\n---\n${"x".repeat(++version)}\n`);
+      return original.fstatSync(...args);
+    },
+  });
+  syncBuiltinESMExports();
+  assert.throws(() => readStoreText(file, canonicalRoot, { header: true }), { code: "ECHANGED" });
+  assert.equal(loadPage(root, "page", cwd), null);
+  assert.throws(() => loadFullGraph(root, cwd, { strict: true }), { code: "ECHANGED" });
+});
+
+test("files moved out of the store or into excluded paths during a read are rejected", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const canonicalRoot = realpathSync(root);
+  mkdirSync(join(root, ".atlas/receipts"), { recursive: true });
+  const original = fs.readSync;
+  let move = null;
+  t.after(() => {
+    fs.readSync = original;
+    syncBuiltinESMExports();
+  });
+  fs.readSync = (...args) => {
+    const read = original(...args);
+    if (move) renameSync(...move);
+    move = null;
+    return read;
+  };
+  syncBuiltinESMExports();
+  const file = join(root, "page.md");
+  for (const destination of [join(cwd, "outside.md"), join(root, "moved.raw.md"), join(root, ".atlas/receipts/moved.md")]) {
+    writeFileSync(file, "---\ntitle: Safe\n---\nMoved body.\n");
+    move = [file, destination];
+    assert.equal(readStoreText(file, canonicalRoot, { header: true }), null, destination);
+  }
+});
+
+test("schema reads stop at raw headers on ordinary-named files", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  writeFileSync(join(root, "notes.md"), "---\ntype: raw\n---\nPRIVATE capture.\n");
+  rmSync(join(root, "SCHEMA.json"));
+  symlinkSync(join(root, "notes.md"), join(root, "SCHEMA.json"), "file");
+  assert.deepEqual(readSchemaCatalog(root).diagnostics.map((item) => [item.source, item.code]), [
+    ["SCHEMA.json", "excluded-file"],
+  ]);
+});
+
+test("schema metadata never reads Atlas evidence, hidden paths or hard links", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  mkdirSync(join(root, ".atlas/receipts"), { recursive: true });
+  mkdirSync(join(root, "schema.d"));
+  const leaked = (id) => JSON.stringify({ atlas_id: id, templates: { by_type: { [id]: {} } } });
+  writeFileSync(join(root, ".atlas/receipts/r.receipt.json"), leaked("receipt-id"));
+  writeFileSync(join(root, "capture.raw.blob"), leaked("payload-type"));
+  writeFileSync(join(root, "linked.json"), leaked("linked-type"));
+  rmSync(join(root, "SCHEMA.json"));
+  symlinkSync(join(root, ".atlas/receipts/r.receipt.json"), join(root, "SCHEMA.json"), "file");
+  symlinkSync(join(root, "capture.raw.blob"), join(root, "schema.d/payload.json"), "file");
+  linkSync(join(root, "linked.json"), join(root, "schema.d/linked.json"));
+  const catalog = readSchemaCatalog(root);
+  assert.equal(catalog.atlasId, undefined);
+  assert.doesNotMatch(JSON.stringify(catalog), /receipt-id|payload-type|linked-type/);
+  assert.deepEqual(catalog.diagnostics.map((item) => [item.source, item.code]).sort(), [
+    ["SCHEMA.json", "excluded-file"], ["schema.d/linked.json", "excluded-file"], ["schema.d/payload.json", "excluded-file"],
+  ]);
+  rmSync(join(root, "schema.d"), { recursive: true });
+  mkdirSync(join(root, ".atlas/hidden-schemas"));
+  writeFileSync(join(root, ".atlas/hidden-schemas/private-name.json"), leaked("hidden-type"));
+  symlinkSync(join(root, ".atlas/hidden-schemas"), join(root, "schema.d"), "dir");
+  const hidden = readSchemaCatalog(root);
+  assert.doesNotMatch(JSON.stringify(hidden), /private-name|hidden-type/);
+  assert.deepEqual(hidden.diagnostics.map((item) => [item.source, item.code]).sort(), [
+    ["SCHEMA.json", "excluded-file"], ["schema.d", "excluded-file"],
+  ]);
 });
 
 test("qualified queries use their own Atlas for snippets, lead excerpts and Markdown navigation", (t) => {
@@ -320,6 +625,148 @@ test("missing qualified pages never fall back to other mounts, including stale q
   assert.doesNotMatch(reply.text, /First Atlas content/);
   assert.match(reply.text, /\]\(two::work\/shared\)/);
   assert.equal(loadPageFromRoots([second, first], "work/shared", cwd)?.storeRoot, first);
+});
+
+test("chat search and page reads recheck the evidence guard and bound page bodies", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  page(root, "work/beacon.md", "Beacon", "Public beacon notes.");
+  page(root, "work/beacon-log.md", "Beacon Log", "Visible beacon log.");
+  page(root, "work/beacon-copy.md", "Beacon Copy", "Visible beacon copy.");
+  page(root, "work/beacon-long.md", "Beacon Long", `${"é".repeat(MAX_CHAT_PAGE_BYTES)}`);
+  const graph = loadFullGraph(root, cwd);
+  const state = { root, cwd, graph };
+  const id = (title) => graph.nodes.find((node) => node.title === title).id;
+  assert.deepEqual(readChatPage(state, id("Beacon")), {
+    id: id("Beacon"), title: "Beacon", kind: "work", path: "work/beacon.md", body: "Public beacon notes.", truncated: false,
+  });
+  const long = readChatPage(state, id("Beacon Long"));
+  assert.equal(long.truncated, true);
+  assert.ok(Buffer.byteLength(long.body) <= MAX_CHAT_PAGE_BYTES);
+  assert.doesNotMatch(long.body, /\uFFFD/);
+  writeFileSync(join(root, "work/beacon-log.md"), "---\ntype: raw\n---\nPRIVATE capture.\n");
+  writeFileSync(join(root, "private.md"), "PRIVATE linked payload.\n");
+  rmSync(join(root, "work/beacon-copy.md"));
+  linkSync(join(root, "private.md"), join(root, "work/beacon-copy.md"));
+  for (const title of ["Beacon Log", "Beacon Copy"]) assert.equal(readChatPage(state, id(title)), null, title);
+  for (const unlisted of ["private", "SCHEMA.json", "../outside", "work/beacon-log.raw"]) {
+    assert.equal(readChatPage(state, unlisted), null, unlisted);
+  }
+  assert.doesNotMatch(JSON.stringify(searchAtlas(state, "beacon")), /PRIVATE/);
+  assert.deepEqual(searchAtlas(state, "beacon", { readableOnly: true }).map((hit) => hit.id).sort(),
+    [id("Beacon"), id("Beacon Long")].sort());
+});
+
+test("chat reads each node's exact file and only enough bytes for capped replies", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  page(root, "notes.md", "Notes", "Short notes body.");
+  page(root, "notes.md.md", "Notes Twice", "Distinct doubled body.");
+  page(root, "huge.md", "Huge", "x".repeat(4 * 1024 * 1024));
+  const graph = loadFullGraph(root, cwd);
+  const state = { root, cwd, graph };
+  const node = (title) => graph.nodes.find((item) => item.title === title);
+  assert.equal(readChatPage(state, node("Notes Twice").id).body, "Distinct doubled body.");
+  assert.match(searchAtlas(state, "twice").find((hit) => hit.title === "Notes Twice").snippet, /^Distinct doubled/);
+  const original = fs.readSync;
+  let bytes = 0;
+  t.after(() => {
+    fs.readSync = original;
+    syncBuiltinESMExports();
+  });
+  fs.readSync = (...args) => {
+    const read = original(...args);
+    bytes += read;
+    return read;
+  };
+  syncBuiltinESMExports();
+  const huge = readChatPage(state, node("Huge").id);
+  assert.equal(huge.truncated, true);
+  assert.equal(Buffer.byteLength(huge.body), MAX_CHAT_PAGE_BYTES);
+  assert.ok(bytes < 4 * MAX_CHAT_PAGE_BYTES, `read ${bytes} bytes`);
+});
+
+test("chat reads reject a mount retargeted since the scan", (t) => {
+  const cwd = workspace(t);
+  const first = store(cwd, "first");
+  const second = store(cwd, "second");
+  page(first, "work/beacon.md", "Beacon", "First store body.");
+  page(second, "work/beacon.md", "Beacon", "Second store body.");
+  const mount = join(cwd, "mount");
+  symlinkSync(first, mount, "dir");
+  const graph = loadFullGraph(mount, cwd);
+  const state = { root: mount, cwd, graph };
+  const id = graph.nodes.find((node) => node.title === "Beacon").id;
+  assert.equal(readChatPage(state, id).body, "First store body.");
+  rmSync(mount);
+  symlinkSync(second, mount, "dir");
+  assert.equal(readChatPage(state, id), null);
+  assert.deepEqual(searchAtlas(state, "beacon", { readableOnly: true }), []);
+});
+
+test("a mount retargeted mid-scan discards the partial graph and rescans one target", (t) => {
+  const cwd = workspace(t);
+  const first = store(cwd, "first");
+  const second = store(cwd, "second");
+  for (let i = 0; i < 30; i++) {
+    page(first, `work/p${i}.md`, `First ${i}`, "First store body.");
+    page(second, `work/p${i}.md`, `Second ${i}`, "Second store body.");
+  }
+  const mount = join(cwd, "mount");
+  symlinkSync(first, mount, "dir");
+  const original = fs.openSync;
+  let firstPages = 0;
+  t.after(() => {
+    fs.openSync = original;
+    syncBuiltinESMExports();
+  });
+  fs.openSync = (path, ...rest) => {
+    if (String(path).startsWith(join(first, "work")) && ++firstPages === 10) {
+      rmSync(mount);
+      symlinkSync(second, mount, "dir");
+    }
+    return original(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  const graph = loadFullGraph(mount, cwd);
+  assert.equal(graph.store.canonicalRoot, realpathSync(second));
+  assert.equal(graph.nodes.length, 30);
+  assert.ok(graph.nodes.every((node) => node.title.startsWith("Second ")));
+  const state = { root: mount, cwd, graph };
+  assert.equal(readChatPage(state, graph.nodes[0].id).body, "Second store body.");
+  fs.openSync = (path, ...rest) => {
+    if (/\/(?:first|second)\/work\//.test(String(path))) {
+      const target = realpathSync(mount) === realpathSync(first) ? second : first;
+      rmSync(mount);
+      symlinkSync(target, mount, "dir");
+    }
+    return original(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  assert.throws(() => loadFullGraph(mount, cwd, { strict: true }), { code: "EMOUNTCHANGED" });
+});
+
+test("native search caps stale read attempts and inspects each mount once", (t) => {
+  const cwd = workspace(t);
+  const root = store(cwd, "one");
+  const stale = Array.from({ length: MAX_SEARCH_READS + 8 }, (_, i) => `work/stale-${i}.md`);
+  for (const path of stale) page(root, path, "Stale Beacon", "Visible beacon.");
+  const graph = loadFullGraph(root, cwd);
+  for (const path of stale) writeFileSync(join(root, path), "---\ntype: raw\n---\nPRIVATE beacon.\n");
+  const original = fs.openSync;
+  const opened = [];
+  t.after(() => {
+    fs.openSync = original;
+    syncBuiltinESMExports();
+  });
+  fs.openSync = (path, ...rest) => {
+    opened.push(String(path));
+    return original(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  assert.deepEqual(searchAtlas({ root, cwd, graph }, "beacon", { readableOnly: true }), []);
+  assert.equal(opened.filter((path) => path.includes("stale-")).length, MAX_SEARCH_READS);
+  assert.equal(opened.filter((path) => path.endsWith("SCHEMA.json")).length, 1);
 });
 
 test("single-Atlas query links retain ordinary Markdown page paths", (t) => {

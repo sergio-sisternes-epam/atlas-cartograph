@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { isPathWithin } from "../paths.mjs";
 import { allPresetSpecs, configuredPresetSpecs, labelFor } from "./catalog.mjs";
@@ -17,6 +17,7 @@ import {
   sourcesOf,
   stripMarkdownCode,
 } from "./parse.mjs";
+import { isHiddenStorePath, isRawEvidencePage, isRawEvidencePath, readStoreFile, readStoreText } from "./evidence.mjs";
 import { countKinds, linkGraph, withDegrees } from "./link.mjs";
 import { combineAtlases, mergeGraphs } from "./merge.mjs";
 import { pageIdentity } from "./identity.mjs";
@@ -67,9 +68,10 @@ function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancesto
     if (name.startsWith(".")) continue;
     const full = join(dir, name);
     let st;
+    let target;
     try {
-      const target = confinedPath(canonicalRoot, join(canonical, name));
-      if (!target) continue;
+      target = confinedPath(canonicalRoot, join(canonical, name));
+      if (!target || isHiddenStorePath(canonicalRoot, target)) continue;
       st = statSync(target);
     } catch (error) {
       if (strict && !["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw error;
@@ -78,7 +80,7 @@ function walkMd(dir, acc = [], depth = 0, strict = false, canonicalRoot, ancesto
     if (st.isDirectory()) {
       if (SKIP_DIRS.has(name) || name === "schema.d") continue;
       walkMd(full, acc, depth + 1, strict, canonicalRoot, visited);
-    } else if (st.isFile() && name.endsWith(".md")) {
+    } else if (st.isFile() && st.nlink < 2 && name.endsWith(".md") && !isRawEvidencePath(name, target)) {
       acc.push(full);
     }
   }
@@ -98,10 +100,6 @@ function ensureListed(storeRoot, strict = false) {
 export function clearListing(root) {
   if (root) listings.delete(root);
   else listings.clear();
-}
-
-function readText(path) {
-  return readFileSync(path, "utf8");
 }
 
 export function sanitizeRoot(input, cwd) {
@@ -187,24 +185,25 @@ export function inspectRoot(rawRoot, cwd, { strict = false, fallbackStore, label
   };
 }
 
-function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = false, catalog) {
+function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = false, catalog, canonicalRoot) {
   const nodes = [];
   const types = schemaTypes(catalog);
-  const canonicalRoot = realpathSync(storeRoot);
   for (const file of files) {
     const rel = (isAbsolute(file) ? relative(storeRoot, file) : file).replace(/\\/g, "/");
     let text = "";
     try {
       const full = isAbsolute(file) ? file : join(storeRoot, file);
-      if (!isPathWithin(storeRoot, full)) continue;
+      if (!isPathWithin(storeRoot, full) || isHiddenStorePath(storeRoot, full)) continue;
       const target = confinedPath(canonicalRoot, full);
-      if (!target) continue;
-      text = readText(target);
+      if (!target || isHiddenStorePath(canonicalRoot, target) || isRawEvidencePath(full, target)) continue;
+      text = readStoreFile(target, canonicalRoot, { header: true });
+      if (text === null) continue;
     } catch (error) {
       if (strict && !["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) throw error;
       continue;
     }
     const { meta, body } = parseFrontmatter(text);
+    if (isRawEvidencePage(meta)) continue;
     const type = typeof meta.type === "string" && meta.type ? meta.type : "";
     const workId = typeof meta.work_id === "string" ? meta.work_id : "";
     const kind = kindFor(rel, type, format);
@@ -254,8 +253,23 @@ function parseFiles(storeRoot, files, format, atlasId, atlasLabel, strict = fals
   return nodes;
 }
 
+function resolvedMount(root) {
+  try {
+    return realpathSync(root);
+  } catch {
+    return null;
+  }
+}
+
+function mountChanged() {
+  return Object.assign(new Error("Atlas mount changed target during the scan."), { code: "EMOUNTCHANGED" });
+}
+
 export function loadGraph(rawRoot, opts, cwd) {
   if ((opts?.offset ?? 0) === 0) clearListing(sanitizeRoot(rawRoot, cwd));
+  // Schema, listing and every batch are bound to one resolved mount target,
+  // checked before inspection and after parsing; a change throws EMOUNTCHANGED.
+  const mountTarget = resolvedMount(sanitizeRoot(rawRoot, cwd));
   const store = inspectRoot(rawRoot, cwd, { strict: opts?.strict, fallbackStore: opts?.fallbackStore });
   if (!store.available) {
     return {
@@ -270,14 +284,19 @@ export function loadGraph(rawRoot, opts, cwd) {
   }
   const offset = Math.max(0, opts?.offset ?? 0);
   const limit = Math.max(1, Math.min(200, opts?.limit ?? STREAM_BATCH));
+  // Recorded so later page reads can reject a mount retargeted since the scan.
+  const canonicalRoot = opts?.canonicalRoot ?? mountTarget;
+  if (!mountTarget || mountTarget !== canonicalRoot) throw mountChanged();
   const { files, complete: listedAll } = ensureListed(store.root, opts?.strict);
   const slice = files.slice(offset, offset + limit);
-  const nodes = parseFiles(store.root, slice, store.format, store.atlasId, store.label, opts?.strict, store.schemaCatalog);
+  const nodes = parseFiles(store.root, slice, store.format, store.atlasId, store.label, opts?.strict,
+    store.schemaCatalog, canonicalRoot);
+  if (resolvedMount(store.root) !== canonicalRoot) throw mountChanged();
   const edges = linkGraph(nodes);
   const next = offset + slice.length;
   const hasMore = next < files.length || !listedAll;
   return {
-    store: { ...store, ...countKinds(nodes), pages: files.length },
+    store: { ...store, ...countKinds(nodes), pages: files.length, canonicalRoot },
     ...graphSchemas([store]),
     nodes: withDegrees(nodes, edges),
     edges,
@@ -292,36 +311,38 @@ function matchesAtlas(store, atlas) {
   return atlas === null || atlas === (store.atlasId || store.label);
 }
 
-function pageFromStore(store, id) {
-  const canonicalRoot = realpathSync(store.root);
-  const candidates = [
-    resolve(store.root, `${id}.md`),
-    resolve(store.root, id),
-    ...(!id.includes("/") ? ["experiences", "decisions", "work", "knowledge", "raw/experiences"]
-      .map((dir) => resolve(store.root, dir, `${id}.md`)) : []),
-  ];
-  let file;
-  let target;
-  for (const candidate of candidates) {
-    if (!isPathWithin(store.root, candidate)) return null;
-    try {
-      target = confinedPath(canonicalRoot, candidate);
-      if (!target) return null;
-      if (statSync(target).isFile()) {
-        file = candidate;
-        break;
-      }
-    } catch (error) {
-      if (error.code === "ELOOP") return null;
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
-    }
+const EXCLUDED = Symbol("excluded");
+
+// The canonical target of a page candidate, EXCLUDED, or null when missing.
+function locatePage(store, canonicalRoot, candidate) {
+  if (!isPathWithin(store.root, candidate) || isHiddenStorePath(store.root, candidate) ||
+    isRawEvidencePath(candidate)) return EXCLUDED;
+  try {
+    const target = confinedPath(canonicalRoot, candidate);
+    if (!target || isHiddenStorePath(canonicalRoot, target) || isRawEvidencePath(target)) return EXCLUDED;
+    return statSync(target).isFile() ? target : null;
+  } catch (error) {
+    if (error.code === "ELOOP") return EXCLUDED;
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+    return null;
   }
-  if (!file) return null;
+}
+
+function readPage(store, canonicalRoot, file, target, maxBodyBytes) {
   const rel = relative(store.root, file).replace(/\\/g, "/");
-  const { meta, body } = parseFrontmatter(readText(target));
+  let read;
+  try {
+    read = readStoreText(target, canonicalRoot, { header: true, maxBytes: maxBodyBytes });
+  } catch (error) {
+    if (error.code === "ECHANGED") return null;
+    throw error;
+  }
+  if (read === null) return null;
+  const { meta, body } = parseFrontmatter(read.text);
+  if (isRawEvidencePage(meta)) return null;
   const type = typeof meta.type === "string" && meta.type ? meta.type : "";
   const kind = kindFor(rel, type, store.format);
-  return {
+  const page = {
     id: pageSlug(rel),
     path: rel,
     title: displayTitle(meta, rel),
@@ -333,6 +354,53 @@ function pageFromStore(store, id) {
     sourceDetails: sourceDetailsOf(meta),
     relatesTo: relatesToOf(meta),
     body: body.trim(),
+  };
+  if (maxBodyBytes === undefined) return page;
+  const bytes = Buffer.from(page.body, "utf8");
+  const truncated = !read.complete || bytes.length > maxBodyBytes;
+  if (truncated) page.body = bytes.subarray(0, maxBodyBytes).toString("utf8").replace(/\uFFFD$/, "");
+  return { ...page, truncated };
+}
+
+function pageFromStore(store, id) {
+  const canonicalRoot = realpathSync(store.root);
+  const candidates = [
+    resolve(store.root, `${id}.md`),
+    resolve(store.root, id),
+    ...(!id.includes("/") ? ["experiences", "decisions", "work", "knowledge", "raw/experiences"]
+      .map((dir) => resolve(store.root, dir, `${id}.md`)) : []),
+  ];
+  for (const candidate of candidates) {
+    const target = locatePage(store, canonicalRoot, candidate);
+    if (target === EXCLUDED) return null;
+    if (target) return readPage(store, canonicalRoot, candidate, target);
+  }
+  return null;
+}
+
+// Returns a loader for graph nodes' exact files from their mounted stores,
+// without the id fallbacks that could resolve notes.md for notes.md.md. Each
+// mount is inspected at most once per loader, so one search reuses metadata,
+// and must still resolve to the directory the graph scanned (`stores`).
+export function nodePageLoader(roots, cwd, { maxBodyBytes, stores = [] } = {}) {
+  const mounts = new Map();
+  const mounted = new Set((roots || []).filter(Boolean).map((root) => sanitizeRoot(root, cwd)));
+  function mount(root) {
+    if (!mounts.has(root)) {
+      const scanned = stores.find((store) => store?.root === root)?.canonicalRoot;
+      const store = inspectRoot(root, cwd);
+      const canonicalRoot = store.available ? realpathSync(store.root) : null;
+      mounts.set(root, scanned && canonicalRoot === scanned ? { store, canonicalRoot } : null);
+    }
+    return mounts.get(root);
+  }
+  return (node) => {
+    if (typeof node?.path !== "string" || !mounted.has(node.storeRoot)) return null;
+    const entry = mount(node.storeRoot);
+    if (!entry) return null;
+    const file = resolve(entry.store.root, node.path);
+    const target = locatePage(entry.store, entry.canonicalRoot, file);
+    return target && target !== EXCLUDED ? readPage(entry.store, entry.canonicalRoot, file, target, maxBodyBytes) : null;
   };
 }
 
@@ -385,11 +453,27 @@ export function loadCombinedGraphs(roots, cwd, options = {}) {
   return { ...combineAtlases(graphs), stores: graphs.map((graph) => graph.store) };
 }
 
-export function loadFullGraph(rawRoot, cwd, { strict = false, fallbackStore } = {}) {
+const SCAN_ATTEMPTS = 3;
+
+// A mount retargeted mid-scan discards the partial graph and rescans; one that
+// keeps changing throws, so strict live scans keep the last valid graph.
+export function loadFullGraph(rawRoot, cwd, options = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return scanFullGraph(rawRoot, cwd, options);
+    } catch (error) {
+      if (error.code !== "EMOUNTCHANGED" || attempt === SCAN_ATTEMPTS) throw error;
+    }
+  }
+}
+
+function scanFullGraph(rawRoot, cwd, { strict = false, fallbackStore } = {}) {
   let offset = 0;
   let acc = null;
   while (true) {
-    const batch = loadGraph(rawRoot, { offset, limit: offset === 0 ? 24 : 80, strict, fallbackStore }, cwd);
+    const batch = loadGraph(rawRoot, {
+      offset, limit: offset === 0 ? 24 : 80, strict, fallbackStore, canonicalRoot: acc?.store.canonicalRoot,
+    }, cwd);
     if (!batch.store.available) return batch;
     acc = acc ? mergeGraphs(acc, batch) : batch;
     const next = batch.nextOffset;

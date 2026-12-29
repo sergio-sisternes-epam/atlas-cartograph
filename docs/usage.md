@@ -41,7 +41,19 @@ as the standalone server. An explicit canvas `root` overrides it. The search is
 relative to the consumer workspace, not the extension installation directory.
 For example, `.atlas/github.com/team/one` and `.atlas/github.com/team/two` can
 open together. Atlas Markdown and schema files are graph data; the extension
-does not execute code from those mounts.
+does not execute code from those mounts. Atlas raw evidence is never graph
+data. Scans, previews and local chat skip `*.raw.md` envelopes, `*.raw.blob`
+payloads and symlinks to them. They also skip hidden store paths such as
+`.atlas/receipts/` and `.git/`, even through symlinks, and every hard-linked
+file, because its other names cannot be verified. Pages whose header Atlas
+could read as `type: raw` are skipped too, as are pages whose header is
+unterminated, oversized, invalid UTF-8, contains control characters or
+byte-order marks, or is otherwise unclassifiable. Files are opened without
+blocking, so named pipes are rejected, and each opened file is rechecked
+against its mounted store. A file rewritten during a read is reread; one that
+keeps changing is skipped, and live rescans keep the last valid graph.
+Schema metadata follows the same rules. Read captures with
+`atlas evidence`, which verifies receipts and store access.
 
 Automatic discovery recognizes `SCHEMA.json`, `SCHEMA.md`, or `index.md` and
 stops at each store boundary. Symlink aliases are deduplicated and cycles are
@@ -218,8 +230,12 @@ only a compact `cartograph-chat` activation card: the bundled activation path,
 your question, open Atlas identities/roots, selection, query and request routing.
 No page bodies or repeated answering instructions are included.
 The bundled `atlas/cartograph-chat.md` activation directs the
-agent to read mounted Markdown through session file tools, cite sources, and
+agent to answer only from Cartograph's guarded `search_atlas` and `read_page`
+canvas actions (no Atlas recall, page opening, direct file reads, raw evidence
+or `atlas evidence` quotes), cite sources, and
 send the answer back to this drawer with the `update_chat` canvas action.
+Both actions apply the same raw-evidence rules as the map and accept calls only
+from the session that opened the canvas.
 
 **Waiting for Copilot…** means the request is queued. Once the agent starts,
 short stage labels such as **Searching the Atlas**, **Reading pages**, and

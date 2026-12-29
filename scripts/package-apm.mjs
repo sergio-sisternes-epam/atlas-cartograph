@@ -68,8 +68,8 @@ try {
   assert.match(atlas, /^  discovered_via: atlas$/m);
   assert.match(atlas, /^  marketplace_plugin_name: atlas$/m);
   assert.match(atlas, /^  source_url: https:\/\/github\.com\/sergio-sisternes-epam\/atlas-marketplace$/m);
-  assert.match(atlas, /^  version: 0\.14\.2$/m);
-  assert.match(atlas, /^  resolved_commit: 768032b7c60cd1dc9329559e5307dc60d2b892d1$/m);
+  assert.match(atlas, /^  version: 0\.15\.0$/m);
+  assert.match(atlas, /^  resolved_commit: 080081875dc3a977d2dfc8d4bb829314132268c0$/m);
   const okf = lockedDependency("okf");
   assert.match(okf, /^  version: 0\.2\.1$/m);
   assert.match(okf, /^  resolved_commit: 5246f7b193b58a32ac8a15fc76aedf37c42b042c$/m);

@@ -94,6 +94,14 @@
   second animation loop or report the capped simulation delta as frame rate.
 - Keep page reads inside their mounted store, including canonical symlink
   targets. Preserve the originating Atlas in navigation and chat references.
+- Never list, preview or chat over Atlas raw evidence. Skip `*.raw.md` and
+  `*.raw.blob` by requested and canonical path, hidden store paths (such as
+  `.atlas/receipts/`) by both paths, every hard-linked file and any bounded
+  header Atlas could read as `type: raw`, failing closed when unclassifiable.
+  Open without blocking and recheck confinement on the opened descriptor.
+  Page and schema reads share `atlas/evidence.mjs`. Native chat reads mounted
+  pages only through the session-bound `search_atlas`/`read_page` actions,
+  never Atlas recall, page opening, direct file reads or `atlas evidence`.
 - Chat full-screen mode fills only the canvas, preserving the graph and draft.
   Keep covered controls inert; Restore or Escape returns to the drawer, and
   Close folds either size. Do not use host fullscreen APIs or reset chat history.

@@ -2,13 +2,35 @@
 
 ## Unreleased
 
+## 0.4.4 - 2026-12-29
+
+### Fixed
+
+- Keep Atlas raw evidence out of the graph, previews and local chat. Scans and
+  page loads skip `*.raw.md` envelopes, `*.raw.blob` payloads and symlinks to
+  them. They also skip hidden store paths such as `.atlas/receipts/` and every
+  hard-linked file, and drop pages whose bounded header Atlas could read as
+  `type: raw`. Unterminated, oversized, invalid UTF-8, control-character,
+  byte-order-mark or otherwise unclassifiable headers fail closed. Page and
+  schema files are opened without blocking, so named pipes are rejected, each
+  opened file is rechecked against its mounted store, and files that keep
+  changing while read are rejected. Scans bind every batch to one resolved
+  mount target and rescan if a symlinked mount is retargeted mid-scan. Native chat reads mounted pages
+  only through new session-bound `search_atlas` and `read_page` canvas
+  actions that apply the same guard to each node's exact file in the mount
+  that was scanned and read at most 64 KiB of body, never through Atlas
+  recall, page opening, direct file reads or `atlas evidence`.
+  Restricted captures are therefore read only through `atlas evidence`, which
+  verifies receipts and store access.
+
 ### Changed
 
-- Lock the `atlas` dependency to Atlas 0.14.2
-  (`768032b7c60cd1dc9329559e5307dc60d2b892d1`) from the live Atlas marketplace
-  catalog; OKF stays at 0.2.1. Regenerate `apm.lock.yaml` with APM 0.39.4
-  (lockfile format 4, resolve-only), and have release packaging assert the new
-  format and pinned commits.
+- Lock the `atlas` dependency to Atlas 0.15.0
+  (`080081875dc3a977d2dfc8d4bb829314132268c0`) from the live Atlas marketplace
+  catalog, superseding the unreleased Atlas 0.14.2 refresh; OKF stays at 0.2.1.
+  Regenerate `apm.lock.yaml` with APM 0.39.4 (lockfile format 4, resolve-only),
+  and have release packaging assert the new format and pinned commits.
+- Build and verify release bundles with checksum-pinned APM 0.39.4.
 
 ## 0.4.3 - 2026-09-17
 

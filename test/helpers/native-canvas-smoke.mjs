@@ -165,6 +165,16 @@ try {
   await assert.rejects(action(otherOwner, "update_chat", {
     requestId: firstChat, status: "answered", text: "Wrong session",
   }), { code: "chat_session_mismatch" });
+  const found = await action(ctx, "search_atlas", { query: "Signal" });
+  assert.equal(found.results[0].id, signal.id);
+  const signalPage = await action(ctx, "read_page", { nodeId: signal.id });
+  assert.equal(signalPage.title, "Signal");
+  assert.equal(signalPage.body, "[[index]]");
+  assert.equal(signalPage.truncated, false);
+  await assert.rejects(action(ctx, "read_page", { nodeId: "missing" }), { code: "page_unavailable" });
+  for (const [name, input] of [["search_atlas", { query: "Signal" }], ["read_page", { nodeId: signal.id }]]) {
+    await assert.rejects(action(otherOwner, name, input), { code: "chat_session_mismatch" });
+  }
   const completed = { requestId: secondChat, status: "answered", text: "**Observatory** is the mounted Atlas." };
   assert.equal((await action(ctx, "update_chat", completed)).ok, true);
   assert.equal((await action(ctx, "update_chat", completed)).duplicate, true);
